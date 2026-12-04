@@ -1,0 +1,99 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* VOICE    calm, literate, a little ceremonial: a school library at dusk
+   IDEA     a field notebook for the voice: framed plates, labelled specimens, a reading pass
+   PICTURE  an ink landscape whose mountains are voice waveforms and whose river is words
+   COLOUR   warm paper, near-black ink, one ochre accent; green / brick only for feedback
+   TYPE     Archivo: expanded black capitals for headlines, regular for reading, tracked caps for labels
+   LAYOUT   hairline frames with label tabs on their edges; reading view stays quiet and wide */
+
+:root { color-scheme: light; }
+html, body, #root { min-height: 100%; }
+html { scroll-behavior: smooth; scroll-padding-top: 88px; }
+body {
+  margin: 0;
+  background-color: #ECE7DF;
+  /* faint paper grain */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.1  0 0 0 0 0.08  0 0 0 0 0.06  0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  color: #2E2822;
+  font-family: 'Archivo', 'Noto Sans Devanagari', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+* { box-sizing: border-box; min-width: 0; }
+::selection { background: #B0601A33; }
+:focus-visible { outline: 2px solid #1A1511; outline-offset: 3px; border-radius: 2px; }
+
+@layer components {
+  .display { font-family: 'Archivo', 'Noto Sans Devanagari', sans-serif; font-weight: 850; font-stretch: 125%; text-transform: uppercase; letter-spacing: -0.01em; line-height: 0.92; color: #1A1511; }
+  .tag {
+    @apply inline-flex items-center gap-2 border border-bright bg-ink px-3.5 py-2 text-[11px] font-semibold uppercase leading-none text-bright;
+    letter-spacing: 0.24em;
+  }
+  .caps { @apply text-[11px] font-semibold uppercase text-dim; letter-spacing: 0.2em; }
+  .frame { @apply border border-line; }
+  .rowlink {
+    @apply flex w-full items-center justify-between gap-4 border-y border-bright py-4 text-left text-[12px] font-semibold uppercase text-bright transition-colors hover:bg-bright hover:text-ink;
+    letter-spacing: 0.24em; min-height: 52px;
+  }
+  .pill {
+    @apply inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] leading-none text-sub transition-colors hover:text-bright whitespace-nowrap;
+    min-height: 34px;
+    flex-shrink: 0;
+    border-bottom: 2px solid transparent;
+  }
+  .pill[aria-pressed='true'] { @apply text-bright; border-bottom-color: #1A1511; }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 px-5 text-[12px] font-semibold uppercase transition-colors whitespace-nowrap;
+    letter-spacing: 0.16em;
+    min-height: 46px;
+  }
+  .btn-main { @apply bg-bright text-ink hover:bg-[#3a312a]; }
+  .btn-ghost { @apply border border-bright bg-transparent text-bright hover:bg-bright hover:text-ink; }
+  .btn-icon {
+    @apply inline-flex items-center justify-center text-dim transition-colors hover:bg-panel hover:text-bright;
+    width: 40px; height: 40px;
+  }
+  .card { @apply border border-line bg-panel/60; }
+  .label { @apply text-[11px] font-semibold uppercase text-dim; letter-spacing: 0.18em; }
+  .kbd { @apply border border-line px-1.5 py-0.5 text-[11px] text-dim; }
+}
+
+/* passage words */
+.w { position: relative; transition: color .12s ease; }
+.w-pending { color: #857E73; }
+.w-correct { color: #1A1511; }
+/* the word being heard right now: an outline that moves with the voice */
+.w-preview { color: #1A1511; box-shadow: 0 0 0 2px #1A1511; border-radius: 3px; background: #1A15110d; }
+/* a wrong word: red at once, so the reader stops and looks */
+.w-wrong { color: #A8432E; box-shadow: 0 0 0 2px #A8432E; border-radius: 3px; background: #A8432E1f; }
+.w-live-key, .w-wrong-key { padding: 0 4px; border-radius: 3px; }
+.w-live-key { box-shadow: 0 0 0 1.5px #1A1511; color: #1A1511; }
+.w-wrong-key { box-shadow: 0 0 0 1.5px #A8432E; color: #A8432E; background: #A8432E14; }
+.w-recovered { color: #2F6B4F; }
+.w-skipped { color: #A8432E; text-decoration: underline wavy #A8432Ecc; text-underline-offset: 6px; text-decoration-thickness: 1.5px; }
+.w-missed { color: #A8432E; text-decoration: underline #A8432Ebb; text-underline-offset: 6px; text-decoration-thickness: 2px; }
+.w-current { color: #1A1511; }
+.w-current::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: -5px; height: 3px;
+  background: #B0601A; animation: caret 1.1s ease-in-out infinite;
+}
+.w-hint { color: #A8432E; background: #A8432E1f; box-shadow: 0 0 0 2px #A8432E; border-radius: 3px; }
+.w-hint.w-hint-stall { color: #1A1511; background: #B0601A26; box-shadow: 0 0 0 2px #B0601A; }
+.w-dict.w-pending { text-decoration: underline dotted #A39C90; text-underline-offset: 6px; }
+@keyframes caret { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+
+.fade-ui { transition: opacity .35s ease; }
+.focus-mode .fade-ui { opacity: .2; }
+.focus-mode .fade-ui:hover, .focus-mode .fade-ui:focus-within { opacity: 1; }
+
+.scroll-x { overflow-x: auto; scrollbar-width: none; }
+.scroll-x::-webkit-scrollbar { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+}

@@ -1,0 +1,587 @@
+// The reading engine. Pure logic, no DOM. It lines up recognised words with
+// the target passage, one by one, and decides when a student has stumbled.
+//
+//   interim(words, now, alts) live (not yet final) words → commits clear matches
+//                  at once (an exact match even as the newest word), so
+//                  highlighting keeps up word by word, and flags a wrong word
+//                  the moment the student has moved past it (red, then the hint)
+//   final(words, now, alts) final words → reconciles with what interim already
+//                  committed, then runs full matching (stumbles, skips) on the rest
+//   feed(words)    full matching on a batch of words → events
+//   choose(alts)   picks the recogniser alternative that fits the passage best
+//   preview(words) interim words → how far ahead to light up provisionally
+//   tick(now)      stall / pause detection → event or null
+//   skip()         student chose to move on from the hinted word
+//
+// Two layers of matching:
+//   grading  strong / close / lenient: is this word read right? Tricky
+//            vocabulary stays strict here, so "glue" never passes for "glucose".
+//   tracking track(): where is the student? A Levenshtein / Jaro-Winkler blend
+//            at FUZZY_THRESHOLD (0.7) moves a pointer with a small look-ahead
+//            window (skipped words) and look-behind window (re-reading), so the
+//            pointer never gets stuck on one word the recogniser spelled oddly.
+
+import { FILLERS, FUZZY_THRESHOLD, STOPWORDS, fuzzy, homophone, isLatin, numberToWords, phoneticKey, similarity, skeleton } from './text.js';
+
+export const LOOKAHEAD = 5;  // tokens past the cursor searched for a skip
+export const LOOKBEHIND = 6; // tokens behind the cursor searched for a re-read
+const ALT_MARGIN = 0.5;      // a lower-ranked alternative must fit this much better
+
+const LEVELS = {
+  lenient: { strong: 0.72, dict: 0.8, hint: 0.62, phon: 0.75 },
+  standard: { strong: 0.78, dict: 0.84, hint: 0.68, phon: 0.8 },
+  strict: { strong: 0.85, dict: 0.9, hint: 0.78, phon: 0.88 },
+};
+
+const SKIP_WORDS = new Set(['skip', 'next', 'pass', 'skipit', 'आगे', 'छोड़ो', 'छोड़ो', 'ಮುಂದೆ', 'அடுத்து', 'পরের']);
+const REPEAT_WORDS = new Set(['repeat', 'again', 'replay', 'phirse', 'dobara', 'दोबारा', 'फिर', 'ಮತ್ತೆ', 'மீண்டும்', 'আবার']);
+
+const len = (s) => Array.from(s).length;
+
+export class Aligner {
+  constructor(tokens, { strictness = 'standard', now = Date.now() } = {}) {
+    this.tokens = tokens;
+    this.n = tokens.length;
+    this.status = new Array(this.n).fill('pending');
+    this.heard = new Array(this.n).fill(null);
+    this.cursor = 0;
+    this.mode = 'read';
+    this.hint = null;
+    this.pending = null;
+    this.stray = 0;
+    this.lastProgress = now;
+    this.started = false;
+    this.th = LEVELS[strictness] || LEVELS.standard;
+    this.log = [];
+    this.utt = null; // token range committed from the current live utterance
+    this.liveErr = null; // a wrong word seen in the live transcript, not yet confirmed
+  }
+
+  get done() { return this.cursor >= this.n; }
+
+  // ── matching primitives ────────────────────────────────────────────────
+  // Exact (or listed spelling / homophone) match on a word of 3+ letters.
+  exact(tok, w) {
+    if (!tok || !w || len(tok.norm) < 3) return false;
+    return w === tok.norm || !!tok.alts?.includes(w) || homophone(tok.norm, w);
+  }
+
+  strong(tok, w) {
+    if (!tok || !w) return false;
+    const t = tok.norm;
+    if (w === t || tok.alts?.includes(w) || homophone(t, w)) return true;
+    if (/^\d+$/.test(t) || /^\d+$/.test(w)) return false;
+    const s = similarity(t, w);
+    if (!isLatin(t)) {
+      if (skeleton(t) === skeleton(w)) return true;
+      return s >= (len(t) <= 3 ? 0.66 : this.th.strong - 0.04);
+    }
+    const L = t.length;
+    const pk = phoneticKey(t), pw = phoneticKey(w);
+    if (L <= 3) return pk === pw && w.length <= 4;
+    // same sound-skeleton AND similar length/spelling (stops "ferti" ≈ "fourth")
+    if (pk === pw && Math.abs(w.length - L) <= Math.max(2, Math.round(L * 0.3)) && s >= 0.6) return true;
+    const th = tok.isDict ? this.th.dict : this.th.strong;
+    if (s >= Math.max(th, L <= 5 ? 0.75 : 0)) return true;
+    return L >= 5 && s >= 0.6 && similarity(pk, pw) >= (tok.isDict ? this.th.phon + 0.08 : this.th.phon);
+  }
+
+  attempt(tok, w) {
+    const t = tok.norm;
+    if (!isLatin(t)) return similarity(t, w) >= 0.4 || (len(w) >= 2 && t.startsWith(w.slice(0, 2)));
+    if (similarity(t, w) >= 0.45) return true;
+    if (similarity(phoneticKey(t), phoneticKey(w)) >= 0.6) return true;
+    return t.length >= 6 && w.length >= 3 && t.startsWith(w.slice(0, 3));
+  }
+
+  lenient(tok, w) {
+    if (this.strong(tok, w)) return true;
+    const t = tok.norm;
+    if (similarity(t, w) >= this.th.hint) return true;
+    if (isLatin(t) && similarity(phoneticKey(t), phoneticKey(w)) >= 0.75) return true;
+    return len(w) >= Math.ceil(len(t) * 0.75) && t.startsWith(w);
+  }
+
+  // Accent tier for ordinary words: small sound shifts that recognisers turn
+  // into neighbouring spellings ("cold" for "called", "plans" for "plants").
+  // Tricky vocabulary words are deliberately excluded: those are being taught.
+  close(tok, w) {
+    if (!tok || !w || tok.isDict) return false;
+    const t = tok.norm;
+    if (/^\d+$/.test(t) || /^\d+$/.test(w)) return false;
+    const s = similarity(t, w);
+    if (!isLatin(t)) return len(t) >= 3 && (s >= 0.6 || similarity(skeleton(t), skeleton(w)) >= 0.75);
+    if (t.length <= 3) return false;
+    if (s >= 0.6) return true;
+    return s >= 0.45 && similarity(phoneticKey(t), phoneticKey(w)) >= 0.75;
+  }
+
+  // Names (people, places) are never marked wrong for accent: any reasonable
+  // attempt passes. Recognisers mangle Indian names far more than readers do.
+  nameOk(tok, w) {
+    if (!tok?.isName || !w) return false;
+    if (this.strong(tok, w) || this.attempt(tok, w)) return true;
+    const a = phoneticKey(tok.norm), b = phoneticKey(w);
+    return !!a && a[0] === b[0] && Math.abs(len(w) - len(tok.norm)) <= 3;
+  }
+
+  // Can the word(s) at ws[i] be accepted for the token at the cursor?
+  // Returns { words, tokens } consumed, or null.
+  acceptAt(ws, i) {
+    const c = this.cursor, t = this.tokens[c], w = ws[i];
+    if (!t || !w) return null;
+    if (this.strong(t, w)) return { words: 1, tokens: 1, heard: w };
+    const extra = this.concatMatch(t, ws, i);
+    if (extra) return { words: extra + 1, tokens: 1, heard: ws.slice(i, i + extra + 1).join(' ') };
+    const t1 = this.tokens[c + 1];
+    if (t1 && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w)) return { words: 1, tokens: 2, heard: w };
+    if (t.isStop && t1 && this.strong(t1, w)) return { words: 0, tokens: 1, heard: null }; // dropped "the"/"a"
+    if (t.isName && (this.nameOk(t, w) || (t1 && ws[i + 1] && this.strong(t1, ws[i + 1])) || (t1 && this.strong(t1, w)))) {
+      return t1 && this.strong(t1, w) ? { words: 0, tokens: 1, heard: null } : { words: 1, tokens: 1, heard: w };
+    }
+    if (this.close(t, w)) return { words: 1, tokens: 1, heard: w };
+    return null;
+  }
+
+  concatMatch(tok, words, i, fn = this.strong.bind(this)) {
+    // "photo synthesis" → photosynthesis (recognisers often split long words)
+    const max = tok.norm.length >= 10 ? 3 : 2;
+    let joined = words[i];
+    for (let k = 1; k < max && i + k < words.length; k++) {
+      joined += words[i + k];
+      if (fn(tok, joined)) return k; // extra words consumed
+    }
+    return 0;
+  }
+
+  // ── tracking (where is the student?) ───────────────────────────────────
+  // 1 for a graded match, the fuzzy score for a near one, 0 for none.
+  // Tricky words and very short words only track on a graded match.
+  trackScore(tok, w) {
+    if (!tok || !w) return 0;
+    if (this.strong(tok, w)) return 1;
+    if (tok.isDict || len(tok.norm) < 4 || len(w) < 3) return 0;
+    if (/^\d+$/.test(w)) return 0;
+    const f = fuzzy(tok.norm, w);
+    return f >= FUZZY_THRESHOLD ? f : 0;
+  }
+
+  track(tok, w) { return this.trackScore(tok, w) > 0; }
+
+  // Did the student skip ahead? Search a few tokens past the cursor for the
+  // word just heard. A near (fuzzy) hit must be backed by the next word, and
+  // one of the two must be a graded match, so a single stray word never drags
+  // the pointer forward. live=true (interim) always wants that second word.
+  jumpAt(ws, i, live = false) {
+    const c = this.cursor, w = ws[i], next = ws[i + 1];
+    for (let k = c + 1; k <= Math.min(this.n - 1, c + LOOKAHEAD); k++) {
+      const tk = this.tokens[k], tn = this.tokens[k + 1];
+      if (this.strong(tk, w)) {
+        if (!live && len(w) >= 4) return k;
+        if (!tn) { if (len(w) >= 4) return k; continue; }
+        if (next && this.track(tn, next)) return k;
+      } else if (tn && next && this.track(tk, w) && this.strong(tn, next)) {
+        return k;
+      }
+    }
+    return -1;
+  }
+
+  // Did the student go back to re-read? Words that line up with the last few
+  // tokens are accepted without penalty. One or two words back needs a graded
+  // match; further back also needs the next word to follow on.
+  // Returns how many words were re-read (0 = not a re-read); words at or past
+  // `limit` are only used to confirm, never consumed.
+  rereadAt(ws, i, limit = ws.length) {
+    const c = this.cursor, w = ws[i];
+    let from = -1;
+    for (let b = c - 1; b >= Math.max(0, c - LOOKBEHIND); b--) {
+      if (!this.strong(this.tokens[b], w)) continue;
+      if (b >= c - 2 || (i + 1 < ws.length && this.track(this.tokens[b + 1], ws[i + 1]))) { from = b; break; }
+    }
+    if (from < 0) return 0;
+    let j = from, k = i;
+    while (k < limit && j < c && this.track(this.tokens[j], ws[k])) { k++; j++; }
+    return Math.max(1, k - i);
+  }
+
+  // How well a word list lines up with the passage from where this utterance
+  // began: a pointer walk with the same look-ahead window. Used to rank the
+  // recogniser's alternatives: a word the grader accepts scores 1, a word the
+  // pointer can only roughly follow 0.3, an unplaceable word -0.5.
+  fitScore(tok, w) {
+    if (!tok || !w) return 0;
+    if (this.strong(tok, w) || this.close(tok, w) || this.nameOk(tok, w)) return 1;
+    return this.track(tok, w) ? 0.3 : 0;
+  }
+
+  fit(rawWords) {
+    const ws = rawWords.filter((w) => w && !FILLERS.has(w));
+    let j = this.utt ? this.utt.start : this.cursor;
+    let score = 0;
+    for (let i = 0; i < ws.length && j < this.n; i++) {
+      const w = ws[i], t = this.tokens[j];
+      const s = this.fitScore(t, w);
+      if (s) { score += s; j++; continue; }
+      const extra = this.concatMatch(t, ws, i);
+      if (extra) { score += 1; j++; i += extra; continue; }
+      let found = -1, got = 0;
+      for (let k = j + 1; k <= Math.min(this.n - 1, j + LOOKAHEAD); k++) {
+        got = this.fitScore(this.tokens[k], w);
+        if (got) { found = k; break; }
+      }
+      if (found > 0) {
+        const missed = this.tokens.slice(j, found).filter((x) => !x.isStop).length;
+        score += got - 0.4 * missed;
+        j = found + 1;
+        continue;
+      }
+      score -= 0.5;
+    }
+    return score;
+  }
+
+  // Pick the alternative (best first, as words or { words }) that fits best.
+  // The recogniser's top guess stays unless another clearly lines up better.
+  choose(alternatives) {
+    const lists = (alternatives || []).map((a) => (Array.isArray(a) ? a : a?.words) || []).filter((l) => l.length);
+    if (lists.length <= 1) return lists[0] || [];
+    if (this.mode === 'hint' && this.hint) {
+      const tok = this.tokens[this.hint.index];
+      if (lists[0].some((w) => SKIP_WORDS.has(w) || REPEAT_WORDS.has(w))) return lists[0];
+      const ok = (ws) => ws.some((w, i) => this.lenient(tok, w) || this.concatMatch(tok, ws, i, this.lenient.bind(this)));
+      return lists.find(ok) || lists[0];
+    }
+    let best = 0, bestScore = this.fit(lists[0]);
+    for (let k = 1; k < lists.length; k++) {
+      const s = this.fit(lists[k]);
+      if (s > bestScore + ALT_MARGIN) { best = k; bestScore = s; }
+    }
+    return lists[best];
+  }
+
+  // ── state changes ──────────────────────────────────────────────────────
+  mark(i, st, heard = null) {
+    this.status[i] = st;
+    if (heard) this.heard[i] = heard;
+  }
+
+  advance(now) {
+    this.cursor++;
+    this.stray = 0;
+    this.lastProgress = now;
+    this.started = true;
+  }
+
+  stumble(index, reason, heard, now, events) {
+    this.utt = null;
+    this.liveErr = null;
+    this.mode = 'hint';
+    this.pending = null;
+    this.hint = { index, reason, heard: heard || null, attempts: 0, t0: now };
+    if (heard) this.heard[index] = heard;
+    this.log.push({ t: now, type: 'stumble', index, reason, heard });
+    events.push({ type: 'stumble', index, reason, heard });
+  }
+
+  // ── main entry: committed (final) words ────────────────────────────────
+  feed(rawWords, now = Date.now()) {
+    const events = [];
+    let words = rawWords.filter((w) => w && !FILLERS.has(w));
+    if (!words.length) return events;
+    this.lastHeard = now;
+
+    if (this.mode === 'hint') {
+      words = this.feedHint(words, now, events);
+      if (!words.length || this.mode === 'hint') return events;
+    }
+
+    // resolve a mismatch that was left open at the end of the previous batch
+    if (this.pending && this.pending.index === this.cursor) {
+      const c = this.cursor;
+      const w0 = words[0];
+      if (this.strong(this.tokens[c + 1], w0)) {
+        this.mark(c, 'skipped', this.pending.heard);
+        this.pending = null;
+        this.advance(now);
+      } else if (this.strong(this.tokens[c], w0)) {
+        this.pending = null; // self-corrected; normal matching below takes it
+      } else {
+        this.stumble(c, 'mispronounced', this.pending.heard, now, events);
+        return events;
+      }
+    }
+    this.pending = null;
+
+    for (let i = 0; i < words.length; i++) {
+      if (this.done) break;
+      const c = this.cursor;
+      const t = this.tokens[c];
+      let w = words[i];
+
+      // digits from the recogniser ("2") against a word in the text ("two")
+      if (/^\d+$/.test(w) && !/^\d+$/.test(t.norm) && !homophone(t.norm, w)) {
+        words = [...words.slice(0, i), ...numberToWords(w), ...words.slice(i + 1)];
+        w = words[i];
+      }
+
+      if (this.strong(t, w)) { this.mark(c, 'correct', w); this.advance(now); continue; }
+
+      const extra = this.concatMatch(t, words, i);
+      if (extra) { this.mark(c, 'correct', words.slice(i, i + extra + 1).join(' ')); this.advance(now); i += extra; continue; }
+
+      const t1 = this.tokens[c + 1];
+      if (t1 && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w)) {
+        this.mark(c, 'correct', w); this.advance(now); this.mark(c + 1, 'correct', w); this.advance(now); continue;
+      }
+
+      // jumped ahead (skipped one or more words)? move the pointer
+      const jumped = this.jumpAt(words, i);
+      if (jumped > 0) {
+        for (let j = c; j < jumped; j++) {
+          const tj = this.tokens[j];
+          this.mark(j, tj.isStop || tj.isName ? 'correct' : 'skipped');
+          if (!tj.isStop && !tj.isName) this.log.push({ t: now, type: 'skip', index: j });
+          this.advance(now);
+        }
+        this.mark(jumped, 'correct', w); this.advance(now);
+        continue;
+      }
+
+      // went back to re-read: no penalty
+      const back = this.rereadAt(words, i);
+      if (back) { i += back - 1; continue; }
+
+      if (t.isStop) {
+        this.stray++;
+        if (this.stray >= 2) { this.mark(c, 'correct'); this.advance(now); i--; } // recogniser dropped "the"/"a"
+        continue;
+      }
+
+      // names and small accent shifts pass
+      const ok = this.acceptAt(words, i);
+      if (ok && ok.words > 0) { for (let k = 0; k < ok.tokens; k++) { this.mark(this.cursor, 'correct', ok.heard); this.advance(now); } i += ok.words - 1; continue; }
+      if (t.isName) { this.stray++; if (this.stray >= 2) { this.mark(c, 'correct'); this.advance(now); i--; } continue; }
+
+      if (this.attempt(t, w)) {
+        if (i + 1 < words.length || t.isDict) { this.stumble(c, 'mispronounced', w, now, events); return events; }
+        this.pending = { index: c, heard: w, t: now }; // last word heard: wait a moment for more
+        continue;
+      }
+
+      // an unrelated word, but the reading carried straight on: most likely the
+      // recogniser misheard. Flag it (red underline) without stopping the reader.
+      if (!t.isDict && i + 1 < words.length && this.strong(this.tokens[c + 1], words[i + 1])) {
+        this.mark(c, 'skipped', w); this.log.push({ t: now, type: 'unclear', index: c, heard: w }); this.advance(now); continue;
+      }
+      this.stray++;
+      if (this.stray >= 2) { this.stumble(c, 'struggling', w, now, events); return events; }
+    }
+
+    if (this.done) events.push({ type: 'done' });
+    return events;
+  }
+
+  // words spoken while the hint card is open; returns words left for read mode
+  feedHint(words, now, events) {
+    const h = this.hint;
+    const tok = this.tokens[h.index];
+    let failed = false;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (SKIP_WORDS.has(w)) { this.skip(now); events.push({ type: 'skipped', index: h.index, byVoice: true }); return []; }
+      if (REPEAT_WORDS.has(w) && !this.lenient(tok, w)) { events.push({ type: 'replay' }); continue; }
+      const extra = this.lenient(tok, w) ? 0 : this.concatMatch(tok, words, i, this.lenient.bind(this));
+      if (this.lenient(tok, w) || extra) {
+        this.mark(h.index, 'recovered', words.slice(i, i + extra + 1).join(' '));
+        this.cursor = h.index; this.advance(now);
+        this.mode = 'read'; this.hint = null;
+        this.log.push({ t: now, type: 'recovered', index: tok && this.cursor - 1 });
+        events.push({ type: 'recovered', index: this.cursor - 1, attempts: h.attempts });
+        if (this.done) events.push({ type: 'done' });
+        return words.slice(i + extra + 1);
+      }
+      // student ignored the card and kept reading
+      const t1 = this.tokens[h.index + 1], t2 = this.tokens[h.index + 2];
+      if (t1 && this.strong(t1, w) && (!t2 || (i + 1 < words.length && this.strong(t2, words[i + 1])))) {
+        this.mark(h.index, 'skipped', h.heard);
+        this.cursor = h.index; this.advance(now);
+        this.mode = 'read'; this.hint = null;
+        events.push({ type: 'moved-on', index: h.index });
+        return words.slice(i);
+      }
+      failed = true;
+      h.lastHeard = w;
+    }
+    if (failed) {
+      h.attempts++;
+      events.push({ type: 'retry', index: h.index, attempts: h.attempts, heard: h.lastHeard });
+    }
+    return [];
+  }
+
+  skip(now = Date.now()) {
+    if (this.mode !== 'hint') return;
+    this.utt = null;
+    const i = this.hint.index;
+    this.mark(i, 'missed');
+    this.log.push({ t: now, type: 'missed', index: i });
+    this.cursor = i; this.advance(now);
+    this.mode = 'read'; this.hint = null;
+  }
+
+  // Line up words with tokens [j, end) that are already committed, tolerating
+  // recogniser revisions. Returns how many words and tokens were consumed.
+  walk(ws, i, j, end) {
+    while (i < ws.length && j < end) {
+      const t = this.tokens[j];
+      // same tolerance that accepted the word in the first place
+      if (this.heard[j] === ws[i] || this.strong(t, ws[i]) || this.close(t, ws[i]) || this.nameOk(t, ws[i])) { i++; j++; continue; }
+      const extra = this.concatMatch(t, ws, i);
+      if (extra) { i += extra + 1; j++; continue; }
+      if (t.isStop) { j++; continue; }
+      if (j + 1 < end && this.strong(this.tokens[j + 1], ws[i])) { j++; continue; }
+      i++; j++; // the recogniser revised a word we already accepted
+    }
+    return { i, j };
+  }
+
+  interim(rawWords, now = Date.now(), alternatives = null) {
+    const out = { committed: 0, preview: 0, error: null, events: [] };
+    if (this.mode !== 'read' || this.done) { this.liveErr = null; return out; }
+    if (alternatives?.length > 1) rawWords = this.choose(alternatives);
+    const ws = rawWords.filter((w) => w && !FILLERS.has(w));
+    if (!this.utt) this.utt = { start: this.cursor, end: this.cursor };
+    if (this.utt.end !== this.cursor) this.utt.end = this.cursor;
+    let { i } = this.walk(ws, 0, this.utt.start, this.utt.end);
+    const stable = ws.length - 1; // the newest word may still change
+    let err = null;
+    while (i < stable && !this.done) {
+      const c = this.cursor, w = ws[i];
+      const ok = this.acceptAt(ws, i);
+      if (ok && i + ok.words - 1 < stable) {
+        for (let k = 0; k < ok.tokens; k++) { this.mark(this.cursor, 'correct', ok.heard); this.advance(now); }
+        i += ok.words; out.committed += ok.tokens; continue;
+      }
+      // skipped one or more words and carried on? move the pointer forward
+      const k = this.jumpAt(ws, i, true);
+      if (k > c) {
+        for (let j = c; j < k; j++) {
+          const tj = this.tokens[j];
+          if (tj.isDict) { this.stumble(j, 'skipped', null, now, out.events); return out; } // tricky words are never skipped silently
+          this.mark(j, tj.isStop || tj.isName ? 'correct' : 'skipped');
+          if (!tj.isStop && !tj.isName) this.log.push({ t: now, type: 'skip', index: j });
+          this.advance(now); out.committed++;
+        }
+        this.mark(k, 'correct', w); this.advance(now); out.committed++; i++;
+        continue;
+      }
+      // went back to re-read a few words: no penalty, keep the pointer
+      const back = this.rereadAt(ws, i, stable);
+      if (back) { i += back; continue; }
+      // a wrong word at the cursor, and the student has already said more
+      err = { index: c, heard: w };
+      break;
+    }
+    // Lower latency: the newest word is committed straight away when it is an
+    // exact match (walk() copes if the recogniser later revises it).
+    if (!err && i === stable && !this.done && this.exact(this.tokens[this.cursor], ws[i])) {
+      this.mark(this.cursor, 'correct', ws[i]); this.advance(now); out.committed++; i++;
+    }
+    this.utt.end = this.cursor;
+    if (out.committed) this.pending = null;
+    if (err) {
+      const newer = ws.length - 1 - i;
+      const same = this.liveErr && this.liveErr.index === err.index;
+      this.liveErr = { ...err, since: same ? this.liveErr.since : now };
+      const tok = this.tokens[err.index];
+      if (newer >= 2 || now - this.liveErr.since >= 450) {
+        this.stumble(err.index, this.attempt(tok, err.heard) ? 'mispronounced' : 'struggling', err.heard, now, out.events);
+        return out;
+      }
+      out.error = err.index;
+      return out;
+    }
+    this.liveErr = null;
+    out.preview = this.preview(ws.slice(i));
+    return out;
+  }
+
+  final(rawWords, now = Date.now(), alternatives = null) {
+    if (alternatives?.length > 1) rawWords = this.choose(alternatives);
+    const ws = rawWords.filter((w) => w && !FILLERS.has(w));
+    let rest = ws;
+    if (this.utt && this.mode === 'read') rest = ws.slice(this.walk(ws, 0, this.utt.start, this.utt.end).i);
+    this.utt = null;
+    this.liveErr = null;
+    if (!rest.length) {
+      this.lastHeard = now;
+      return this.done ? [{ type: 'done' }] : [];
+    }
+    return this.feed(rest, now);
+  }
+
+  // interim words: how many tokens past the cursor can be lit provisionally
+  preview(rawWords) {
+    if (this.mode !== 'read') return 0;
+    const words = rawWords.filter((w) => w && !FILLERS.has(w));
+    let c = this.cursor, count = 0;
+    for (let i = 0; i < words.length && c < this.n; i++) {
+      const t = this.tokens[c];
+      if (this.strong(t, words[i])) { c++; count++; continue; }
+      const extra = this.concatMatch(t, words, i);
+      if (extra) { c++; count++; i += extra; continue; }
+      if (t.isStop && this.strong(this.tokens[c + 1], words[i])) { c += 2; count += 2; continue; }
+      break;
+    }
+    return count;
+  }
+
+  // called on a timer: open a hint if the student paused on a wrong word or stalled
+  tick(now = Date.now(), { stallMs = 6500, interimActive = false } = {}) {
+    if (this.mode !== 'read' || this.done) return null;
+    const events = [];
+    if (this.liveErr && now - this.liveErr.since >= 700) {
+      const e = this.liveErr;
+      this.stumble(e.index, this.attempt(this.tokens[e.index], e.heard) ? 'mispronounced' : 'struggling', e.heard, now, events);
+      return events[0];
+    }
+    if (this.pending && now - this.pending.t > 1100 && !interimActive) {
+      this.stumble(this.pending.index, 'mispronounced', this.pending.heard, now, events);
+      return events[0];
+    }
+    if (!stallMs || !this.started || interimActive) return null;
+    const c = this.cursor;
+    const prev = this.tokens[c - 1]?.display || '';
+    const sentenceBreak = /[.!?।"”]$/.test(prev);
+    const wait = sentenceBreak ? stallMs * 1.5 : stallMs;
+    if (now - this.lastProgress < wait) return null;
+    let idx = c;
+    while (idx < this.n - 1 && this.tokens[idx].isStop) idx++; // hint the hard word, not "the"
+    for (let j = c; j < idx; j++) { this.mark(j, 'correct'); this.advance(now); }
+    this.stumble(idx, 'stalled', null, now, events);
+    return events[0];
+  }
+
+  stats() {
+    const reached = Math.min(this.cursor, this.n);
+    const count = (s) => this.status.slice(0, reached).filter((x) => x === s).length;
+    const correct = count('correct'), recovered = count('recovered'), skipped = count('skipped'), missed = count('missed');
+    const accuracy = reached ? Math.round((correct / reached) * 100) : 0;
+    return { reached, total: this.n, correct, recovered, skipped, missed, accuracy, passed: correct + recovered };
+  }
+
+  trickyWords() {
+    const seen = new Map();
+    this.log.forEach((e) => {
+      if (e.index == null || e.index >= this.n) return;
+      const tok = this.tokens[e.index];
+      if (!tok || (tok.isStop && e.type !== 'stumble')) return;
+      const prev = seen.get(e.index) || { index: e.index, word: tok.display.replace(/[^\p{L}\p{N}'’]/gu, ''), norm: tok.norm, reasons: new Set(), heard: null };
+      if (e.type !== 'recovered') prev.reasons.add(e.type === 'stumble' ? e.reason : e.type);
+      if (e.heard) prev.heard = e.heard;
+      seen.set(e.index, prev);
+    });
+    return [...seen.values()].filter((x) => x.reasons.size).map((x) => ({ ...x, reasons: [...x.reasons], outcome: this.status[x.index] }));
+  }
+}
