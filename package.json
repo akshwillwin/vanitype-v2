@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/aligner.test.mjs && node tests/recognizer.test.mjs && node tests/allpassages.test.mjs && node tests/live-sweep.test.mjs"
+    "test": "node tests/aligner.test.mjs && node tests/recognizer.test.mjs && node tests/allpassages.test.mjs && node tests/live-sweep.test.mjs && node tests/chrome-events.test.mjs && node tests/classroom.test.mjs"
   },
   "keywords": [
     "speech",

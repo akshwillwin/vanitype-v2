@@ -19,3 +19,14 @@ class Boundary extends React.Component {
 }
 
 createRoot(document.getElementById('root')).render(<Boundary><App /></Boundary>);
+
+// Installable and usable offline when served over https (GitHub Pages, any
+// static host). Skipped in development, in frames and when opened as a file.
+try {
+  if (import.meta.env.PROD && window.isSecureContext && window.self === window.top && 'serviceWorker' in navigator) {
+    const link = (rel, href) => { const l = document.createElement('link'); l.rel = rel; l.href = href; document.head.appendChild(l); };
+    link('manifest', './manifest.webmanifest');
+    link('apple-touch-icon', './icon-192.png');
+    window.addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(() => {}); });
+  }
+} catch { /* storage or service workers blocked: the app still works online */ }

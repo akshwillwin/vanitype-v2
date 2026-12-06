@@ -22,8 +22,8 @@ export default {
         coral: '#A8432E',    // missed
       },
       fontFamily: {
-        read: ['Archivo', 'Noto Sans Devanagari', 'Noto Sans Kannada', 'Noto Sans Tamil', 'Noto Sans Bengali', 'system-ui', 'sans-serif'],
-        mono: ['Archivo', 'Noto Sans Devanagari', 'Noto Sans Kannada', 'Noto Sans Tamil', 'Noto Sans Bengali', 'system-ui', 'sans-serif'],
+        read: ['Archivo', 'Noto Sans Devanagari', 'Noto Sans Kannada', 'Noto Sans Tamil', 'Noto Sans Bengali', 'Noto Sans Gujarati', 'Noto Sans Telugu', 'system-ui', 'sans-serif'],
+        mono: ['Archivo', 'Noto Sans Devanagari', 'Noto Sans Kannada', 'Noto Sans Tamil', 'Noto Sans Bengali', 'Noto Sans Gujarati', 'Noto Sans Telugu', 'system-ui', 'sans-serif'],
         display: ['Archivo', 'Noto Sans Devanagari', 'system-ui', 'sans-serif'],
       },
       keyframes: {

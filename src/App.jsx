@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, BarChart3, BookOpen, FilePlus2, Info, Mic, RotateCcw, Settings2, Sparkles, Square, Wand2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, BarChart3, BookOpen, FilePlus2, Info, Mic, RotateCcw, Settings2, Sparkles, Square, Users, Wand2 } from 'lucide-react';
 import { BANDS, NATIVE_DICT, PASSAGES } from './data/passages.js';
 import { DICT, GLOBAL_ALTS } from './data/dictionary.js';
 import { STOPWORDS, isLatin, syllabify, tokenize, wordCount } from './lib/text.js';
@@ -9,6 +9,8 @@ import { pickDemoStumbles, runDemo } from './lib/demo.js';
 import { getVoices, hasVoiceFor, isSpeaking, pickStudentVoice, primeSpeech, softBuzz, softChime, speak, stopSpeaking, unlockAudio } from './lib/audio.js';
 import { LANGS, SR_LANG, langName } from './lib/i18n.js';
 import * as store from './lib/store.js';
+import { addStudent, removeStudent } from './lib/classroom.js';
+import { wcpm as calcWcpm } from './lib/fluency.js';
 import { lookupEnglish, translateWord } from './lib/online.js';
 import HintCard from './components/HintCard.jsx';
 import Waveform, { useMicLevel } from './components/Waveform.jsx';
@@ -16,6 +18,7 @@ import Quiz from './components/Quiz.jsx';
 import Results from './components/Results.jsx';
 import { AboutPanel, LibraryPanel, NcertImporter, ProgressPanel, SettingsPanel } from './components/Panels.jsx';
 import Landing from './components/Landing.jsx';
+import ClassPanel from './components/ClassPanel.jsx';
 import { BadgeLogo } from './components/Brand.jsx';
 
 const DEFAULTS = { hintLang: 'hi', mode: 'full', accent: 'indian', strictness: 'standard', quizOwn: true, stallSec: 6.5, sound: true, showHeard: true, demoVoice: true, band: '6-8', passageId: 'c7-photo' };
@@ -85,6 +88,9 @@ export default function App() {
   const settings = { ...DEFAULTS, ...data.settings };
   const setSettings = useCallback((patch) => setData((d) => { const n = { ...d, settings: { ...DEFAULTS, ...d.settings, ...patch } }; store.save(n); return n; }), []);
   const customs = data.customs || [];
+  const students = data.students || [];
+  const student = students.find((x) => x.id === data.activeStudent) || null;
+  const updateData = useCallback((fn) => setData((d) => { const n = fn(d); store.save(n); return n; }), []);
   const allPassages = useMemo(() => [...PASSAGES, ...customs], [customs]);
   const passage = allPassages.find((p) => p.id === settings.passageId) || PASSAGES.find((p) => p.id === 'c7-photo');
   const band = settings.band;
@@ -112,6 +118,7 @@ export default function App() {
   const [demoOn, setDemoOn] = useState(!speechSupported || EMBEDDED);
   const [hintPos, setHintPos] = useState(null);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 640);
+  const [offline, setOffline] = useState(() => { try { return navigator.onLine === false; } catch { return false; } });
   const levelRef = useRef(0);
   const recRef = useRef(null);
   const demoRef = useRef(null);
@@ -128,7 +135,9 @@ export default function App() {
     try { window.speechSynthesis?.addEventListener('voiceschanged', v); } catch { /* ignore */ }
     const r = () => setNarrow(window.innerWidth < 640);
     window.addEventListener('resize', r);
-    return () => { try { window.speechSynthesis?.removeEventListener('voiceschanged', v); } catch { /* ignore */ } window.removeEventListener('resize', r); };
+    const net = () => setOffline(navigator.onLine === false);
+    window.addEventListener('online', net); window.addEventListener('offline', net);
+    return () => { try { window.speechSynthesis?.removeEventListener('voiceschanged', v); } catch { /* ignore */ } window.removeEventListener('resize', r); window.removeEventListener('online', net); window.removeEventListener('offline', net); };
   }, []);
 
   const lookup = useCallback((n) => {
@@ -199,7 +208,13 @@ export default function App() {
   // with the voice. The aligner is cheap and React batches the state updates.
   H.current.onInterim = (words, alts) => {
     const s = S.current;
-    if (!s || s.ended || s.hintMuted || (!s.demo && isSpeaking())) return;
+    if (!s || s.ended) return;
+    if (s.hintMuted || (!s.demo && isSpeaking())) {
+      // nothing to hear while we talk, but an empty result still means the
+      // utterance in progress was dropped: let the engine forget it (PR #1)
+      if (!words.length) { s.interimActive = false; s.al.interim([], Date.now()); }
+      return;
+    }
     const now = Date.now();
     if (words.length) { if (!s.first) s.first = now; s.interimAt = now; levelRef.current = Math.max(levelRef.current, 0.75); }
     s.interimActive = words.length > 0;
@@ -324,7 +339,7 @@ export default function App() {
     setHint(null); setPreview(0);
     const st = s.al.stats();
     const secs = Math.max(1, (now - (s.first || s.t0) - s.hintMs) / 1000);
-    s.base = { wpm: Math.round((st.passed / secs) * 60), accuracy: st.accuracy, stats: st, timeSec: secs, tricky: s.al.trickyWords(), samples: s.samples, marks: s.marks, demo: s.demo, reason };
+    s.base = { wpm: Math.round((st.passed / secs) * 60), wcpm: calcWcpm(st.correct, secs), accuracy: st.accuracy, stats: st, timeSec: secs, tricky: s.al.trickyWords(), samples: s.samples, marks: s.marks, demo: s.demo, reason };
     const enough = st.reached >= Math.min(st.total, Math.max(8, st.total * 0.7));
     if (enough && !passage.noCheck) setPhase('quiz'); else H.current.complete(null);
     force();
@@ -337,7 +352,7 @@ export default function App() {
     setResult(r);
     setPhase('results');
     setData((d) => {
-      const n = store.recordSession(d, { at: Date.now(), passageId: passage.id, lang: passage.lang, hintLang, wpm: r.wpm, accuracy: r.accuracy, comp: comp ? comp.correct / comp.total : null, demo: s.demo, tricky: r.tricky.map((x) => ({ norm: x.norm, word: x.word, outcome: x.outcome })) });
+      const n = store.recordSession(d, { at: Date.now(), studentId: d.activeStudent || null, passageId: passage.id, lang: passage.lang, hintLang, wpm: r.wpm, wcpm: r.wcpm, accuracy: r.accuracy, comp: comp ? comp.correct / comp.total : null, demo: s.demo, tricky: r.tricky.map((x) => ({ norm: x.norm, word: x.word, outcome: x.outcome })) });
       store.save(n);
       return n;
     });
@@ -499,6 +514,7 @@ export default function App() {
           ) : (
             <nav className="ml-auto flex items-center gap-1">
               <button className="btn-icon w-auto gap-2 px-3 text-[13px] font-medium" onClick={() => { reset(); setView('home'); }}><ArrowLeft size={17} /><span className="hidden sm:inline">Home</span></button>
+              <button className="btn-icon w-auto gap-2 px-3 text-[13px] font-medium" onClick={() => setPanel('class')} aria-label="Class mode: choose who is reading" title="Class mode"><Users size={18} /><span className="max-w-[8rem] truncate">{student ? student.name : 'Class'}</span></button>
               <button className="btn-icon" onClick={() => setPanel('library')} aria-label="Reading library" title="Library"><BookOpen size={19} /></button>
               <button className="btn-icon" onClick={() => setPanel('progress')} aria-label="Your progress" title="Progress"><BarChart3 size={19} /></button>
               <button className="btn-icon" onClick={() => setPanel('settings')} aria-label="Settings" title="Settings"><Settings2 size={19} /></button>
@@ -510,7 +526,7 @@ export default function App() {
 
       {view === 'home' && (
         <main className="flex-1">
-          <Landing onStart={(id) => goRead(typeof id === 'string' ? id : null)} onDemo={() => goRead('c7-photo', { demo: true })} onImport={goImport}
+          <Landing onStart={(id) => goRead(typeof id === 'string' ? id : null)} onDemo={() => goRead('c7-photo', { demo: true })} onImport={goImport} onClass={() => { goRead(); setPanel('class'); }}
             lastSession={[...data.history].reverse().find((h) => !h.demo) || data.history[data.history.length - 1]} />
         </main>
       )}
@@ -545,12 +561,12 @@ export default function App() {
         )}
       </div>
 
-      {(!speechSupported || EMBEDDED || micError || (NO_PERSIST_MIC && !demoOn)) && phase !== 'results' && (
+      {(!speechSupported || EMBEDDED || micError || offline || (NO_PERSIST_MIC && !demoOn)) && phase !== 'results' && (
         <div className="mx-auto mt-4 w-full max-w-6xl px-4 sm:px-8">
           <div className="flex flex-wrap items-center gap-3 border border-ochre/50 bg-ochre/5 px-4 py-2.5 text-[13px] text-text">
             <AlertTriangle size={16} className="shrink-0 text-ochre" />
             <span className="min-w-0 flex-1">
-              {micError || (!speechSupported ? micErrorMessage('unsupported') : EMBEDDED ? 'You are viewing an embedded preview, which blocks the microphone. Demo Mode is on. Open the deployed site for live voice reading.' : 'You opened VaniType straight from a file, so Chrome cannot remember the microphone permission and may ask again during a session. For smooth reading, put it online: drag the file onto app.netlify.com/drop (about a minute) and open that https link.')}
+              {micError || (!speechSupported ? micErrorMessage('unsupported') : EMBEDDED ? 'You are viewing an embedded preview, which blocks the microphone. Demo Mode is on. Open the deployed site for live voice reading.' : offline ? 'You are offline. The library, Demo Mode, hints, class records and progress all still work. Live listening needs a connection on most phones, so turn on Demo Mode or reconnect.' : 'You opened VaniType straight from a file, so Chrome cannot remember the microphone permission and may ask again during a session. For smooth reading, put it online: drag the file onto app.netlify.com/drop (about a minute) and open that https link.')}
             </span>
             {!demoOn && <button onClick={() => setDemoOn(true)} className="pill text-amber"><Wand2 size={14} />turn on demo mode</button>}
           </div>
@@ -622,7 +638,7 @@ export default function App() {
         {phase === 'results' && result && (
           <Results result={result} passage={passage} tokens={tokens} status={S.current?.al.status || []} hintLang={hintLang} lookup={lookup}
             onSpeak={(w) => speak(w, { lang: passage.lang, accent: settings.accent })}
-            onRetry={() => H.current.start(S.current?.demo ?? demoOn)} onNext={nextChapter} onPractice={() => practise(result.tricky.map((x) => x.word))} />
+            onRetry={() => H.current.start(S.current?.demo ?? demoOn)} onNext={nextChapter} onPractice={() => practise(result.tricky.map((x) => x.word))} student={student} />
         )}
       </main>
 
@@ -642,7 +658,11 @@ export default function App() {
       {panel === 'library' && <LibraryPanel current={passage.id} onPick={(id) => { const p = PASSAGES.find((x) => x.id === id); pick(id, p?.band); }} onClose={() => setPanel(null)} />}
       {panel === 'settings' && <SettingsPanel settings={settings} set={setSettings} onClose={() => setPanel(null)} voicesInfo={`${voiceCount} total · Indian English ${getVoices().some((v) => /en[-_]IN/i.test(v.lang)) ? 'yes' : 'no'} · Hindi ${hasVoiceFor('hi') ? 'yes' : 'no'} · Kannada ${hasVoiceFor('kn') ? 'yes' : 'no'} · Tamil ${hasVoiceFor('ta') ? 'yes' : 'no'} · Bengali ${hasVoiceFor('bn') ? 'yes' : 'no'}`}
         onReset={() => setData((d) => { const n = { ...d, history: [], words: {}, days: [] }; store.save(n); return n; })} />}
-      {panel === 'progress' && <ProgressPanel data={data} onClose={() => setPanel(null)} onPracticeWords={practise} />}
+      {panel === 'progress' && <ProgressPanel data={student ? { ...data, history: data.history.filter((h) => h.studentId === student.id) } : data} onClose={() => setPanel(null)} onPracticeWords={practise} />}
+      {panel === 'class' && <ClassPanel data={data} onClose={() => setPanel(null)}
+        onAdd={(name, grade) => updateData((d) => addStudent(d, name, grade))}
+        onRemove={(id) => updateData((d) => removeStudent(d, id))}
+        onSelect={(id) => updateData((d) => ({ ...d, activeStudent: id }))} />}
       {panel === 'about' && <AboutPanel onClose={() => setPanel(null)} />}
     </div>
   );

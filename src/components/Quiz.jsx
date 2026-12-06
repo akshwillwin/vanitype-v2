@@ -4,7 +4,8 @@ import { Recognizer, speechSupported } from '../lib/recognizer.js';
 import { hasVoiceFor, pickStudentVoice, softBuzz, softChime, speak, stopSpeaking } from '../lib/audio.js';
 import { matchAnswer } from '../lib/quizmatch.js';
 import { SR_LANG, langName, t } from '../lib/i18n.js';
-import { STOPWORDS, similarity, spokenWords } from '../lib/text.js';
+import { similarity, spokenWords } from '../lib/text.js';
+import { generateQuiz, keyTerms } from '../lib/qgen.js';
 import Waveform from './Waveform.jsx';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -56,10 +57,21 @@ function useListener({ lang, enabled, onFinal, levelRef }) {
 }
 
 export default function Quiz({ passage, quizLang, demo, sound, demoVoice = true, onDone }) {
-  const retell = !passage.quiz?.length;
-  return retell
-    ? <Retell passage={passage} lang={passage.lang === 'en' ? 'en' : passage.lang} demo={demo} sound={sound} demoVoice={demoVoice} onDone={onDone} />
-    : <Questions passage={passage} lang={quizLang} demo={demo} sound={sound} demoVoice={demoVoice} onDone={onDone} />;
+  // Your own chapter: questions made from its text first, then the retell.
+  const made = useMemo(() => (passage.quiz?.length ? null : generateQuiz(passage.text, passage.lang)), [passage]);
+  const [stage, setStage] = useState(made?.length ? 'made' : 'retell');
+  const first = useRef(null);
+  if (passage.quiz?.length) return <Questions passage={passage} lang={quizLang} demo={demo} sound={sound} demoVoice={demoVoice} onDone={onDone} />;
+  if (stage === 'made') {
+    return <Questions passage={{ ...passage, quiz: made }} lang={passage.lang} demo={demo} sound={sound} demoVoice={demoVoice}
+      onDone={(c) => { first.current = c; setStage('retell'); }} />;
+  }
+  const both = (c) => {
+    const a = first.current;
+    if (!a && !c) return onDone(null);
+    onDone({ correct: (a?.correct || 0) + (c?.correct || 0), total: (a?.total || 0) + (c?.total || 0), retell: !!c, made: a?.total || 0, hits: c?.hits || [] });
+  };
+  return <Retell key="retell" passage={passage} lang={passage.lang === 'en' ? 'en' : passage.lang} demo={demo} sound={sound} demoVoice={demoVoice} onDone={both} />;
 }
 
 function Questions({ passage, lang, demo, sound, demoVoice, onDone }) {
@@ -134,7 +146,7 @@ function Questions({ passage, lang, demo, sound, demoVoice, onDone }) {
       <div className="mb-6 flex items-center justify-between gap-3">
         <div>
           <h2 id="quiz-title" className="tag" lang={qLang}>{t(qLang, 'quiz')}</h2>
-          <p className="label mt-3">question {qi + 1} of {quiz.length} · answer in {langName(qLang)}{qLang !== 'en' ? ' or English' : ''}</p>
+          <p className="label mt-3">question {qi + 1} of {quiz.length} · answer in {langName(qLang)}{qLang !== 'en' ? ' or English' : ''}{q.gen ? ' · made from your text' : ''}</p>
         </div>
         <button onClick={() => { listener.stop(); stopSpeaking(); onDone(null); }} className="pill">skip check</button>
       </div>
@@ -188,14 +200,8 @@ function Questions({ passage, lang, demo, sound, demoVoice, onDone }) {
   );
 }
 
-// For pasted NCERT chapters (no built-in questions): an oral retell, scored
-// by how many of the passage's key ideas the student mentions.
-const COMMON = new Set('every which their there these those about other would could should while where after before being through during many some such things always often people using makes great small large first second three another again still because'.split(' '));
-function keyTerms(text) {
-  const freq = new Map();
-  spokenWords(text).forEach((w) => { if (w.length >= 5 && !STOPWORDS.has(w) && !COMMON.has(w)) freq.set(w, (freq.get(w) || 0) + 1); });
-  return [...freq.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length).slice(0, 6).map(([w]) => w);
-}
+// For your own chapters: an oral retell, scored by how many of the passage's
+// key ideas the student mentions.
 
 function Retell({ passage, lang, demo, sound, demoVoice, onDone }) {
   const terms = useMemo(() => keyTerms(passage.text), [passage.text]);

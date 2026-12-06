@@ -168,14 +168,23 @@ export class Aligner {
 
   track(tok, w) { return this.trackScore(tok, w) > 0; }
 
+  // Is w a re-reading of one of the few words just before token j? Students
+  // often go back a word or two; that is never an error. (PR #1)
+  rereadOf(j, w) {
+    for (let k = j - 1; k >= Math.max(0, j - 3); k--) if (this.strong(this.tokens[k], w)) return true;
+    return false;
+  }
+
   // Did the student skip ahead? Search a few tokens past the cursor for the
   // word just heard. A near (fuzzy) hit must be backed by the next word, and
   // one of the two must be a graded match, so a single stray word never drags
   // the pointer forward. live=true (interim) always wants that second word.
   jumpAt(ws, i, live = false) {
     const c = this.cursor, w = ws[i], next = ws[i + 1];
+    const back = this.rereadOf(c, w); // "into" ≈ "and" ahead never beats a word just read
     for (let k = c + 1; k <= Math.min(this.n - 1, c + LOOKAHEAD); k++) {
       const tk = this.tokens[k], tn = this.tokens[k + 1];
+      if (back && tk.norm !== w) continue;
       if (this.strong(tk, w)) {
         if (!live && len(w) >= 4) return k;
         if (!tn) { if (len(w) >= 4) return k; continue; }
@@ -435,10 +444,14 @@ export class Aligner {
   walk(ws, i, j, end) {
     while (i < ws.length && j < end) {
       const t = this.tokens[j];
+      // words the student skipped were never said: step over them, so nothing
+      // said later is lined up against them
+      if (this.status[j] === 'skipped' && !this.heard[j] && !this.strong(t, ws[i])) { j++; continue; }
       // same tolerance that accepted the word in the first place
       if (this.heard[j] === ws[i] || this.strong(t, ws[i]) || this.close(t, ws[i]) || this.nameOk(t, ws[i])) { i++; j++; continue; }
       const extra = this.concatMatch(t, ws, i);
       if (extra) { i += extra + 1; j++; continue; }
+      if (this.rereadOf(j, ws[i])) { i++; continue; } // a word re-read: consumes no token
       if (t.isStop) { j++; continue; }
       if (j + 1 < end && this.strong(this.tokens[j + 1], ws[i])) { j++; continue; }
       i++; j++; // the recogniser revised a word we already accepted
@@ -448,9 +461,12 @@ export class Aligner {
 
   interim(rawWords, now = Date.now(), alternatives = null) {
     const out = { committed: 0, preview: 0, error: null, events: [] };
-    if (this.mode !== 'read' || this.done) { this.liveErr = null; return out; }
     if (alternatives?.length > 1) rawWords = this.choose(alternatives);
     const ws = rawWords.filter((w) => w && !FILLERS.has(w));
+    // Live text gone with no final (mic muted, session dropped): that utterance
+    // is over. Keeping it would line the next one up against old words. (PR #1)
+    if (!ws.length) { this.utt = null; this.liveErr = null; return out; }
+    if (this.mode !== 'read' || this.done) { this.liveErr = null; return out; }
     if (!this.utt) this.utt = { start: this.cursor, end: this.cursor };
     if (this.utt.end !== this.cursor) this.utt.end = this.cursor;
     let { i } = this.walk(ws, 0, this.utt.start, this.utt.end);

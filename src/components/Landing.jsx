@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, AudioLines, BookOpenText, Languages, MessagesSquare, Mic, Smartphone, Volume2 } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, AudioLines, BookOpenText, Gauge, Languages, MessagesSquare, Mic, Smartphone, Users, Volume2, WifiOff } from 'lucide-react';
 import { PASSAGES } from '../data/passages.js';
 import { DICT } from '../data/dictionary.js';
 import { BOARD_CREDIT, BOARD_PHOTO, HERO_CREDIT, HERO_PHOTO } from '../data/images.js';
@@ -6,8 +6,8 @@ import { wordCount } from '../lib/text.js';
 import { BadgeLogo, Landscape, PassCard, WaveStrip, seedOf } from './Brand.jsx';
 
 const FEATURED = ['c2-kite', 'c5-seeds', 'c7-photo', 'c8-constitution', 'c9-cell', 'c10-light'];
-const OWN = ['hi-ped', 'kn-neeru', 'ta-thenee', 'bn-nodi'];
-const LANG_NAME = { hi: 'Hindi', kn: 'Kannada', ta: 'Tamil', bn: 'Bengali' };
+const OWN = ['hi-ped', 'kn-neeru', 'ta-thenee', 'bn-nodi', 'mr-paus', 'te-adavi', 'gu-surya'];
+const LANG_NAME = { hi: 'Hindi', kn: 'Kannada', ta: 'Tamil', bn: 'Bengali', mr: 'Marathi', te: 'Telugu', gu: 'Gujarati' };
 
 function Section({ tag, children, className = '', id, tone = 'plain' }) {
   return (
@@ -20,7 +20,7 @@ function Section({ tag, children, className = '', id, tone = 'plain' }) {
   );
 }
 
-export default function Landing({ onStart, onDemo, onImport, lastSession }) {
+export default function Landing({ onStart, onDemo, onImport, onClass, lastSession }) {
   const ph = DICT.photosynthesis;
   const featured = FEATURED.map((id) => PASSAGES.find((p) => p.id === id)).filter(Boolean);
   const own = OWN.map((id) => PASSAGES.find((p) => p.id === id)).filter(Boolean);
@@ -184,6 +184,31 @@ export default function Landing({ onStart, onDemo, onImport, lastSession }) {
               </button>
             ))}
           </div>
+        </div>
+      </Section>
+
+      {/* classroom */}
+      <Section id="classroom" tag="Built for a classroom">
+        <div className="grid gap-8 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:items-start">
+          <div>
+            <h2 className="max-w-xl text-[clamp(28px,3.4vw,46px)] leading-[1.1] text-bright">One phone. Fifty readers. A report the head teacher can use.</h2>
+            <p className="mt-5 max-w-lg text-[16px] leading-relaxed text-dim">Every reading is scored the way India measures it: words correct per minute against the NIPUN Bharat goals. Students take turns on one shared phone, and the teacher gets a class report to download or send on WhatsApp.</p>
+            <button onClick={onClass} className="btn btn-main mt-7"><Users size={16} />Set up my class</button>
+          </div>
+          <ul className="grid gap-px border border-line bg-line sm:grid-cols-2">
+            {[
+              [Gauge, 'NIPUN Bharat fluency', 'Words correct per minute, placed on the national goals: 45-60 for Class 2, 60+ for Class 3.'],
+              [Users, 'Class mode', 'Student profiles on one device. Each reading goes to the right child, with trends and words to practise.'],
+              [WifiOff, 'Works offline', 'Install it from the browser. The library, Demo Mode, hints and records open with no connection.'],
+              [Languages, '8 languages', 'Read live in English, Hindi, Kannada, Tamil, Bengali, Marathi, Telugu and Gujarati.'],
+            ].map(([Icon, h, d]) => (
+              <li key={h} className="bg-ink p-5">
+                <Icon size={20} className="text-ochre" />
+                <h3 className="mt-3 text-[16px] font-semibold text-bright">{h}</h3>
+                <p className="mt-1.5 text-[14px] leading-relaxed text-dim">{d}</p>
+              </li>
+            ))}
+          </ul>
         </div>
       </Section>
 

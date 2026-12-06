@@ -258,10 +258,46 @@ export const PASSAGES = [
         options: [{ bn: 'খেতে সেচ দেন', en: 'Water their fields' }, { bn: 'নৌকা বানান', en: 'Build boats' }, { bn: 'বরফ তৈরি করেন', en: 'Make ice' }], kw: [{ bn: ['সেচ', 'খেতে'] }, {}, {}], answer: 0, why: 'কৃষকেরা খেতে সেচ দেন। (Farmers irrigate their fields.)' },
     ],
   },
+  {
+    id: 'mr-paus', lang: 'mr', band: 'bharat', grade: 'इयत्ता ३', subject: 'परिसर अभ्यास', topic: 'EVS · the monsoon', title: 'पावसाळा',
+    text: 'पावसाळ्यात आकाशात काळे ढग जमा होतात. विजा चमकतात आणि जोरदार पाऊस पडतो. शेतकरी आनंदाने शेतात पेरणी करतात. नद्या आणि तलाव पाण्याने भरून जातात. झाडांना नवी हिरवी पाने येतात. मुले कागदाच्या होड्या करून पाण्यात सोडतात. पाऊस आपल्याला पिण्यासाठी आणि शेतीसाठी पाणी देतो.',
+    quiz: [
+      { q: { mr: 'पावसाळ्यात शेतकरी काय करतात?', en: 'What do farmers do in the monsoon?' },
+        options: [{ mr: 'पेरणी करतात', en: 'They sow seeds' }, { mr: 'पतंग उडवतात', en: 'They fly kites' }, { mr: 'शाळेत जातात', en: 'They go to school' }], kw: [{ mr: ['पेरणी'] }, {}, {}], answer: 0, why: 'शेतकरी आनंदाने शेतात पेरणी करतात. (Farmers happily sow their fields.)' },
+      { q: { mr: 'मुले पाण्यात काय सोडतात?', en: 'What do the children float on the water?' },
+        options: [{ mr: 'फुगे', en: 'Balloons' }, { mr: 'कागदाच्या होड्या', en: 'Paper boats' }, { mr: 'दगड', en: 'Stones' }], kw: [{}, { mr: ['होड्या', 'होडी'] }, {}], answer: 1, why: 'मुले कागदाच्या होड्या पाण्यात सोडतात. (Children float paper boats.)' },
+    ],
+  },
+  {
+    id: 'te-adavi', lang: 'te', band: 'bharat', grade: 'తరగతి 4', subject: 'పరిసరాల విజ్ఞానం', topic: 'EVS · forests', title: 'మన అడవులు',
+    text: 'అడవిలో ఎన్నో రకాల చెట్లు ఉంటాయి. పులులు, ఏనుగులు, జింకలు అక్కడ నివసిస్తాయి. పక్షులు చెట్ల కొమ్మలపై గూళ్ళు కట్టుకుంటాయి. అడవి మనకు కలప, తేనె, ఔషధ మొక్కలను ఇస్తుంది. చెట్లు వర్షం కురవడానికి సహాయం చేస్తాయి. అందుకే మనం అడవులను కాపాడాలి.',
+    quiz: [
+      { q: { te: 'పక్షులు గూళ్ళు ఎక్కడ కట్టుకుంటాయి?', en: 'Where do birds build their nests?' },
+        options: [{ te: 'చెట్ల కొమ్మలపై', en: 'On tree branches' }, { te: 'నీటిలో', en: 'In the water' }, { te: 'రోడ్డు మీద', en: 'On the road' }], kw: [{ te: ['కొమ్మలపై', 'కొమ్మల'] }, {}, {}], answer: 0, why: 'పక్షులు చెట్ల కొమ్మలపై గూళ్ళు కట్టుకుంటాయి. (Birds build nests on branches.)' },
+      { q: { te: 'అడవి మనకు ఏమి ఇస్తుంది?', en: 'What does the forest give us?' },
+        options: [{ te: 'ప్లాస్టిక్', en: 'Plastic' }, { te: 'కలప, తేనె', en: 'Wood and honey' }, { te: 'రాళ్ళు', en: 'Stones' }], kw: [{}, { te: ['కలప', 'తేనె'] }, {}], answer: 1, why: 'అడవి మనకు కలప, తేనె, ఔషధ మొక్కలను ఇస్తుంది. (Wood, honey and medicinal plants.)' },
+    ],
+  },
+  {
+    id: 'gu-surya', lang: 'gu', band: 'bharat', grade: 'ધોરણ 4', subject: 'પર્યાવરણ', topic: 'Science · the Sun', title: 'આપણો સૂર્ય',
+    text: 'સૂર્ય એક મોટો તારો છે. તે આપણને પ્રકાશ અને ગરમી આપે છે. છોડ સૂર્યપ્રકાશની મદદથી પોતાનો ખોરાક બનાવે છે. સૂર્ય પૂર્વ દિશામાં ઊગે છે અને પશ્ચિમ દિશામાં આથમે છે. સૂર્ય વિના પૃથ્વી પર જીવન શક્ય નથી.',
+    quiz: [
+      { q: { gu: 'સૂર્ય કઈ દિશામાં ઊગે છે?', en: 'In which direction does the Sun rise?' },
+        options: [{ gu: 'પશ્ચિમ', en: 'West' }, { gu: 'પૂર્વ', en: 'East' }, { gu: 'ઉત્તર', en: 'North' }], answer: 1, why: 'સૂર્ય પૂર્વ દિશામાં ઊગે છે. (The Sun rises in the east.)' },
+      { q: { gu: 'છોડ સૂર્યપ્રકાશની મદદથી શું બનાવે છે?', en: 'What do plants make with the help of sunlight?' },
+        options: [{ gu: 'પોતાનો ખોરાક', en: 'Their own food' }, { gu: 'પથ્થર', en: 'Stones' }, { gu: 'વાદળ', en: 'Clouds' }], kw: [{ gu: ['ખોરાક'] }, {}, {}], answer: 0, why: 'છોડ પોતાનો ખોરાક બનાવે છે. (Plants make their own food.)' },
+    ],
+  },
 ];
 
 // Tricky words for the mother-tongue passages: syllables + a simpler meaning.
 export const NATIVE_DICT = {
+  'पेरणी': { syll: 'पेर·णी', m: { native: 'शेतात बी पेरणे', en: 'sowing seeds' } },
+  'होड्या': { syll: 'हो·ड्या', m: { native: 'लहान नावा', en: 'boats' } },
+  'ఔషధ': { syll: 'ఔ·ష·ధ', m: { native: 'మందుల', en: 'medicinal' } },
+  'కాపాడాలి': { syll: 'కా·పా·డా·లి', m: { native: 'రక్షించాలి', en: 'must protect' } },
+  'સૂર્યપ્રકાશની': { syll: 'સૂર્·ય·પ્ર·કા·શ·ની', m: { native: 'સૂરજના અજવાળાની', en: "sunlight's" } },
+  'આથમે': { syll: 'આ·થ·મે', m: { native: 'ડૂબે', en: 'sets' } },
   'घोंसले': { syll: 'घों·स·ले', m: { native: 'पक्षियों का घर', en: 'nests' } },
   'बरगद': { syll: 'बर·गद', m: { native: 'एक बड़ा छायादार पेड़', en: 'banyan tree' } },
   'ऑक्सीजन': { syll: 'ऑक्·सी·जन', m: { native: 'साँस लेने वाली गैस', en: 'oxygen' } },

@@ -1,0 +1,17 @@
+{
+  "name": "VaniType: read aloud, learn out loud",
+  "short_name": "VaniType",
+  "description": "Voice-first reading coach for Indian students: live word tracking, help in your own language, NIPUN Bharat fluency scores and class reports.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ECE7DF",
+  "theme_color": "#ECE7DF",
+  "lang": "en-IN",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

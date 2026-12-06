@@ -157,6 +157,18 @@ console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
   b = new Aligner(mk(P7));
   r = b.interim(spokenWords('green plants are the only living things that can'), 1000);
   check('live: correct reading commits with no red', r.error === null && b.cursor === 9 && r.preview === 0, JSON.stringify(r) + b.cursor);
+  // live: re-reading a word or two is never an error (PR #1; v2 commits the
+  // exact newest word at once, so the cursor is one further than in v1)
+  b = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+  r = b.interim(spokenWords('the farmer carried heavy carried heavy baskets to the market'), 1000);
+  check('live: re-read words are not red', r.error === null && !r.events.length && b.cursor === 8 && r.preview === 0, JSON.stringify(r) + ' ' + b.cursor);
+  // live: an utterance dropped with no final (mic muted) does not poison the next one (PR #1)
+  b = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+  b.interim(spokenWords('the farmer carried heavy'), 1000);
+  b.interim([], 1100);
+  let evs = [];
+  ['heavy', 'heavy baskets', 'heavy baskets to', 'heavy baskets to the', 'heavy baskets to the market'].forEach((s, k) => { evs.push(...b.interim(spokenWords(s), 1200 + k * 300).events); });
+  check('live: dropped utterance is forgotten', !evs.length && b.cursor === 8, JSON.stringify(evs) + ' ' + b.cursor);
   console.log(fails ? `\n${fails} FAILED (names/accent/live)` : '\nALL NAME/ACCENT/LIVE PASS');
 }
 

@@ -9,6 +9,13 @@
 // Android Chrome repeats earlier text inside new final results, so we strip
 // what we have already seen.
 //
+// One utterance, one text (from PR #1 by ritwik-mukherjee). Chrome splits live
+// speech into several results (a stable one and an unstable tail) and often
+// finalises the stable part while the tail is still changing. If each piece
+// went to the reading engine on its own, the tail would be lined up against
+// the wrong words. So the engine gets everything not yet handed over as ONE
+// growing interim text, and a final only once no result is still live.
+//
 // Callbacks get every alternative the recogniser offers, best first:
 //   onFinal(words, text, alternatives)    alternatives = [{ words, text }, …]
 //   onInterim(words, text, alternatives)  fired on every result event
@@ -65,8 +72,9 @@ export class Recognizer {
     this.quickEnds = 0;
     this.startRetries = 0;
     this.muted = false;
-    this.boundary = 0;   // results before this index belong to speech heard while muted
+    this.from = 0;        // first result not yet handed to onFinal (or heard while muted)
     this.resultCount = 0;
+    this.live = null;     // alternatives of the text still waiting for a final
   }
 
   start() {
@@ -83,12 +91,11 @@ export class Recognizer {
     rec.continuous = this.continuous;
     rec.interimResults = true;
     rec.maxAlternatives = this.maxAlternatives;
-    const seen = new Set();
-    let lastFinal = '';
-    let pendingLive = null; // live text Chrome has not finalised yet
+    let lastFinal = ''; // raw text of the last result handed over (Android de-duplication)
     const startedAt = Date.now();
     this.resultCount = 0;
-    this.boundary = this.muted ? Infinity : 0;
+    this.from = 0;
+    this.live = null;
 
     const emitFinal = (texts) => {
       const alts = asAlternatives(texts).filter((a) => a.words.length);
@@ -99,29 +106,34 @@ export class Recognizer {
     rec.onspeechstart = () => this.onState?.('speech');
     rec.onresult = (e) => {
       if (this.rec !== rec || this.paused) return;
-      this.resultCount = e.results.length;
-      const live = []; // alternatives of each result that is still changing
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        const alts = altsOf(r);
-        const ignore = this.muted || i < this.boundary; // our own voice, or speech from before unmute
-        if (r.isFinal) {
-          if (seen.has(i)) continue;
-          seen.add(i);
-          if (ignore) continue; // never let our own voice shape the de-duplication below
-          const prev = lastFinal;
-          lastFinal = alts[0];
-          emitFinal(alts.map((t) => stripRepeat(t, prev)));
-        } else if (!ignore) {
-          live.push(alts);
-        }
+      const res = e.results;
+      this.resultCount = res.length;
+      if (this.from > res.length) this.from = 0; // the browser started a fresh result list
+      // Our own voice: everything heard so far is dropped, even if it finalises later.
+      if (this.muted) { this.from = res.length; this.live = null; return; }
+      // Read from the first result not yet handed over, NOT from e.resultIndex:
+      // an earlier result that is still live but unchanged must stay in the text.
+      const parts = []; // alternatives of each piece, best first
+      let prev = lastFinal, live = false;
+      for (let i = this.from; i < res.length; i++) {
+        const alts = altsOf(res[i]);
+        const piece = alts.map((t) => stripRepeat(t, prev)).filter(Boolean);
+        if (piece.length) parts.push(piece);
+        prev = alts[0];
+        if (!res[i].isFinal) live = true;
       }
-      if (this.muted) { pendingLive = null; return; }
-      // Android repeats finals in interim text too
-      const texts = combine(live).map((t) => stripRepeat(t, lastFinal));
-      pendingLive = texts[0] ? texts : null;
-      const alts = asAlternatives(texts);
-      this.onInterim?.(alts[0].words, alts[0].text, alts);
+      const texts = combine(parts).map((t) => t.replace(/\s+/g, ' ').trim());
+      if (live) {
+        this.live = texts[0] ? texts : null;
+        const alts = asAlternatives(texts);
+        this.onInterim?.(alts[0].words, alts[0].text, alts);
+        return;
+      }
+      // every result is final: hand the whole utterance over at once
+      this.from = res.length;
+      this.live = null;
+      if (parts.length) lastFinal = prev;
+      emitFinal(texts);
     };
     rec.onerror = (e) => {
       const code = e.error || 'unknown';
@@ -134,8 +146,9 @@ export class Recognizer {
       if (own) { this.active = false; this.rec = null; }
       // The session ended on its own with words still live: Chrome will never
       // finalise them, so pass them on rather than lose them.
-      if (own && pendingLive && !this.muted && this.want && !this.paused) emitFinal(pendingLive);
-      pendingLive = null;
+      const left = own && !this.muted && this.want && !this.paused ? this.live : null;
+      this.live = null;
+      if (left) emitFinal(left);
       this.onInterim?.([], '', []);
       if (!this.want || this.paused) { this.onState?.('idle'); return; }
       // Restart at once so no speech falls into a gap; back off only if the
@@ -164,13 +177,14 @@ export class Recognizer {
   // while muted (the app's own voice) is dropped even if it finalises later.
   mute() {
     this.muted = true;
+    this.live = null;
     this.onInterim?.([], '', []);
   }
 
   unmute() {
     if (!this.muted) return;
     this.muted = false;
-    this.boundary = this.resultCount;
+    this.from = this.resultCount; // a result still live now began while we were talking
     if (!this.active && this.want && !this.paused) this._spawn();
   }
 

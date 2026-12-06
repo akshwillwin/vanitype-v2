@@ -9,6 +9,26 @@ a badge and a review list of tricky words.
 
 No backend, no login, no API keys. One HTML file.
 
+**Live:** https://akshwillwin.github.io/vanitype-v2/ (Chrome or Edge, allow the microphone)
+
+## New in v3: built for a classroom
+
+| | What it does |
+|---|---|
+| NIPUN Bharat fluency | Every reading gives **words correct per minute (WCPM)**, placed on India's own goals: NIPUN Bharat Class 2 (45-60 WCPM) and Class 3 (60+), and the FLS 2022 Grade 3 minimum (35). Self-corrections count as correct; words given by a hint do not. |
+| Class mode | Student profiles on one shared phone. Each reading goes to the child who read it. |
+| Teacher report | Per student: sessions, latest and average WCPM, NIPUN band, trend, accuracy, comprehension, words to practise. Download as CSV or send as a WhatsApp summary. |
+| Questions from your chapter | For any NCERT chapter you import, VaniType writes spoken questions from the text: it blanks a key term in an important sentence (preferring terms being defined, such as "is called photosynthesis") and takes the wrong options from the same chapter. Then the spoken retell. No server, no key. |
+| Works offline | Installable from the browser (web app manifest + service worker). The library, Demo Mode, hints, class records and progress open with no connection. Live listening still needs a connection on most phones. |
+| 8 reading languages | Live reading in English, Hindi, Kannada, Tamil, Bengali and now **Marathi, Telugu and Gujarati**, each with a spoken quiz. |
+| Sturdier live tracking | Chrome-shaped speech events (split results, early finals, sessions that end mid-phrase, re-reading) are handled as one utterance (ported from PR 1 by ritwik-mukherjee). |
+
+**How it differs from Google's Read Along.** Read Along is a free Android app with levelled stories for
+ages 5 to 11 that works offline. VaniType runs in any Chrome or Edge browser with no install, covers
+Classes 2 to 10 including **any NCERT chapter the student brings**, explains hard words in the student's
+own language, checks understanding with spoken questions answered in that language, and reports fluency
+on the NIPUN Bharat scale that schools are measured against.
+
 ## Run it (one command)
 
 ```bash
@@ -42,10 +62,11 @@ Settings → Pages → Source: GitHub Actions) and keeps `docs/index.html` in st
 | Reading engine (`src/lib/aligner.js`) | Lines up recognised words with the passage in order. Tolerates split words ("photo synthesis"), digits ("2" for "two"), dropped articles, re-reading, homophones and common Indian-English sound swaps (v/w, th/t, z/j). Detects wrong attempts, pauses after a wrong word, skips and stalls. A moving pointer tracks the reader with fuzzy matching (the better of Levenshtein and Jaro-Winkler, threshold 0.7), a 5-word look-ahead window for skipped words and a 6-word look-behind window for re-reading, so one odd word never blocks progress. |
 | Recogniser (`src/lib/recognizer.js`) | Web Speech API (`en-IN`, `hi-IN`, `kn-IN`, `ta-IN`, `bn-IN`), continuous with interim results, up to 5 alternatives per result (the reader and the quiz pick the one that fits), instant restart inside `onend` with no dead gap, words Chrome never finalised are kept when a session ends, Android duplicate-result fix, pauses while the app is speaking so it never hears itself. |
 | Hints (`HintCard.jsx`) | Syllables, stressed part, "sounds like" in the student's script, meaning in 4 Indian languages, Replay / Slow / Skip, voice commands "skip" and "repeat". |
-| Library (`src/data/`) | 15 original English passages (Class 2 to 10, NCERT topics), 5 mother-tongue passages (Hindi ×2, Kannada, Tamil, Bengali), 57-word dictionary, 40 quiz questions in 5 languages. |
-| NCERT chapter mode | Student downloads any chapter PDF from ncert.nic.in, drops it in; pdf.js extracts text in the browser and cuts it into ~110-word passages. Unknown hard words get meanings from the free Dictionary API + MyMemory translation (when online). Comprehension = spoken one-sentence retell scored on key ideas. |
-| Results | WPM, first-try accuracy, comprehension score, badge, pace graph with stumble markers, tricky-words review with audio, passage heatmap, WhatsApp share, "practise tricky words" drill. |
-| Progress | Sessions, averages, streak, word bank. Stored in the browser only. |
+| Library (`src/data/`) | 15 original English passages (Class 2 to 10, NCERT topics), 8 mother-tongue passages (Hindi ×2, Kannada, Tamil, Bengali, Marathi, Telugu, Gujarati), 57-word dictionary, 46 quiz questions. |
+| NCERT chapter mode | Student downloads any chapter PDF from ncert.nic.in, drops it in; pdf.js extracts text in the browser and cuts it into ~110-word passages. Unknown hard words get meanings from the free Dictionary API + MyMemory translation (when online). Comprehension = questions generated from the chapter (`src/lib/qgen.js`), then a spoken one-sentence retell scored on key ideas. |
+| Results | WCPM on the NIPUN Bharat scale, WPM, first-try accuracy, comprehension score, badge, pace graph with stumble markers, tricky-words review with audio, passage heatmap, WhatsApp share, "practise tricky words" drill. |
+| Progress | Sessions, averages, streak, word bank (per student in class mode). Stored in the browser only. |
+| Class mode (`ClassPanel.jsx`, `src/lib/classroom.js`) | Profiles, teacher report, CSV, WhatsApp summary. |
 | Demo Mode | A simulated student reads through the same engine, stumbles on two hard words, answers the quiz by "voice". Use it on stage if Wi-Fi or the mic fails. |
 
 Keyboard: `space` start · `esc` stop · `tab`+`enter` restart · in a hint: `r` replay, `l` slow, `s` skip.
@@ -70,7 +91,12 @@ Keyboard: `space` start · `esc` stop · `tab`+`enter` restart · in a hint: `r`
 
 ## Tests
 
-`npm test` runs all four suites below and exits non-zero on any failure (the Docker build runs them too).
+`npm test` runs all six suites and exits non-zero on any failure (the Docker build and the Pages workflow run them too).
+`node tests/classroom.test.mjs` covers NIPUN bands, class records, the CSV and summary, and questions made from a chapter
+(every passage in the library must produce questions its own voice matcher understands).
+`node tests/chrome-events.test.mjs` drives the recogniser and engine with Chrome-shaped events (from PR 1).
+`tests/browser/classroom.py` (Playwright, against `vite preview`) clicks through class mode, the report and
+CSV download, a pasted chapter's questions, and opening the installed app offline.
 `node tests/recognizer.test.mjs` drives the recogniser with a fake Web Speech API: alternatives, interim on
 every event, instant restart, no lost words at session end, back-off when the service keeps failing.
 
@@ -85,7 +111,10 @@ back to itself).
   pronunciation will pass, and it sometimes mishears a correct word. Accent tolerance is adjustable.
 - Chrome/Edge send audio to their speech service, so live voice needs internet. VaniType itself
   stores no audio.
-- Kannada/Tamil/Bengali recognition and TTS voices vary by device; Android Chrome is best.
+- Kannada/Tamil/Bengali/Marathi/Telugu/Gujarati recognition and TTS voices vary by device; Android Chrome is best.
+- The fluency bands are indicative: NIPUN goals are set for grade-level text in the child's own language.
+- Class records live on one device; there is no sync between a school's phones yet.
+- Generated chapter questions are fill-the-gap only, and their quality depends on the chapter text.
 - The Indian-language strings were written for this build and have not yet been reviewed by native speakers.
 
 ## Design and image credits

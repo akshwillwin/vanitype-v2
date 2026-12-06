@@ -220,13 +220,16 @@ export function AboutPanel({ onClose }) {
         <p>A stumble is a wrong attempt at a hard word, a pause after a wrong word, or a long stall. Then a soft 180 Hz pulse (and a light vibration on phones) plays, a card shows the syllables, the stressed part, a “sounds like” spelling in your script and the meaning in Hindi, Kannada, Tamil or Bengali, and the word is spoken once. Say it back, or say “skip” or “repeat”.</p>
       </Item>
       <Item h="4 · It checks understanding by voice">
-        <p>Two questions after each passage, asked aloud and answered aloud in your own language (or tap). Pasted NCERT chapters get a spoken one-sentence retell scored on key ideas.</p>
+        <p>Two questions after each passage, asked aloud and answered aloud in your own language (or tap). Your own NCERT chapters get questions made from their text (fill the gap, with wrong options taken from the same chapter), then a spoken one-sentence retell scored on key ideas.</p>
+      </Item>
+      <Item h="5 · It measures what India measures">
+        <p>Every reading gives words correct per minute (WCPM), placed on the NIPUN Bharat goals (Class 2: 45-60, Class 3: 60+) and the FLS 2022 Grade 3 minimum (35). In class mode, students share one phone and the teacher gets a report with trends and words to practise, as a CSV file or a WhatsApp message. Installed from the browser, VaniType opens offline.</p>
       </Item>
       <Item h="Privacy and honest limits">
         <p>No login. Progress stays in this browser. VaniType never records or stores audio, but Chrome and Edge send speech to their own recognition service, so voice reading needs internet. Browser recognition is word-level: it can miss a subtle mispronunciation if the word is still recognisable, and it sometimes mishears a correct word. Accent tolerance is adjustable in Settings. Phoneme-level scoring is the next step on the roadmap.</p>
       </Item>
       <Item h="Roadmap">
-        <p>Phoneme-level pronunciation scoring · all 22 scheduled languages · a teacher dashboard with class codes · offline on-device speech · state-board textbook packs.</p>
+        <p>Phoneme-level pronunciation scoring · all 22 scheduled languages · syncing class reports across a school’s devices · offline on-device speech · state-board textbook packs.</p>
       </Item>
     </Modal>
   );

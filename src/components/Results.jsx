@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Brain, Check, Copy, Dumbbell, MessageCircle, Mic, RotateCcw, Target, TrendingUp, Volume2, Zap, BookOpenCheck } from 'lucide-react';
 import { t } from '../lib/i18n.js';
+import { BANDS as FLUENCY, band as fluencyBand } from '../lib/fluency.js';
 import { Say } from './HintCard.jsx';
 
 export const BADGES = {
@@ -90,15 +91,42 @@ function PaceChart({ samples, marks }) {
   );
 }
 
+// Words correct per minute on India's NIPUN Bharat scale.
+function FluencyMeter({ wcpm, student }) {
+  const max = 90;
+  const b = fluencyBand(wcpm);
+  const pos = (v) => `${(Math.min(v, max) / max) * 100}%`;
+  const zones = FLUENCY.map((z, i) => ({ ...z, to: FLUENCY[i + 1]?.min ?? max }));
+  return (
+    <div className="relative mt-12 border border-bright bg-[#F1ECE4] p-6 pt-8"><span className="tag absolute -top-[17px] left-6">Reading fluency · NIPUN Bharat</span>
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <span className="display text-[clamp(40px,6vw,60px)] normal-case leading-none">{wcpm}</span>
+        <span className="caps text-[11px]">words correct per minute</span>
+        <span className="ml-auto border border-bright px-2.5 py-1 text-[13px] font-semibold text-bright">{b.label}</span>
+      </div>
+      <div className="relative mt-6 h-3 w-full">
+        {zones.map((z, i) => (
+          <div key={z.id} className="absolute top-0 h-3" style={{ left: pos(z.min), width: `calc(${pos(z.to)} - ${pos(z.min)})`, background: ['#D7D0C3', '#C9B79C', '#B98B57', '#2F6B4F'][i] }} />
+        ))}
+        <div className="absolute -top-2 h-7 w-[3px] bg-bright" style={{ left: `calc(${pos(wcpm)} - 1px)` }} aria-hidden="true" />
+      </div>
+      <div className="relative mt-2 h-4 text-[11px] text-sub">
+        {[35, 45, 60].map((v) => <span key={v} className="absolute -translate-x-1/2 font-mono" style={{ left: pos(v) }}>{v}</span>)}
+      </div>
+      <p className="mt-3 text-[13px] text-dim">{b.note}{student ? ` Saved to ${student.name}’s record.` : ''} Indicative: the goals are set for grade-level text in the child’s own language. Help pauses are not counted.</p>
+    </div>
+  );
+}
+
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 const OUTCOME = { recovered: ['learned', 'text-emerald bg-emerald/10'], skipped: ['skipped', 'text-coral bg-coral/10'], missed: ['skipped via button', 'text-coral bg-coral/10'], correct: ['self-corrected', 'text-dim bg-panel2'], pending: ['not reached', 'text-sub bg-panel2'] };
 
-export default function Results({ result, passage, tokens, status, hintLang, lookup, onSpeak, onRetry, onNext, onPractice }) {
+export default function Results({ result, passage, tokens, status, hintLang, lookup, onSpeak, onRetry, onNext, onPractice, student }) {
   const [copied, setCopied] = useState(false);
   const badges = earnedBadges(result);
   const main = badges[0];
   const uiLang = passage.lang === 'en' ? hintLang : passage.lang;
-  const share = `I just read "${passage.title}" aloud on VaniType: ${result.wpm} WPM, ${result.accuracy}% accuracy${result.comp ? `, comprehension ${result.comp.correct}/${result.comp.total}` : ''}. Badge: ${BADGES[main].name}.`;
+  const share = `${student ? `${student.name} read` : 'I just read'} "${passage.title}" aloud on VaniType: ${result.wcpm} words correct per minute (${fluencyBand(result.wcpm).label}), ${result.accuracy}% accuracy${result.comp ? `, comprehension ${result.comp.correct}/${result.comp.total}` : ''}. Badge: ${BADGES[main].name}.`;
   const copy = async () => { try { await navigator.clipboard.writeText(share); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { /* blocked */ } };
 
   return (
@@ -124,6 +152,8 @@ export default function Results({ result, passage, tokens, status, hintLang, loo
           {result.demo && <p className="mt-3 text-[12px] text-sub">Demo Mode: a simulated student read this passage.</p>}
         </div>
       </div>
+
+      <FluencyMeter wcpm={result.wcpm} student={student} />
 
       <div className="relative mt-12 flex flex-col gap-5 border border-bright bg-[#F1ECE4] p-6 pt-8 sm:flex-row sm:items-center"><span className="tag absolute -top-[17px] left-6">Badge earned</span>
         <Badge id={main} />
