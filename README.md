@@ -21,7 +21,7 @@ No backend, no login, no API keys. One HTML file.
 | Questions from your chapter | For any NCERT chapter you import, VaniType writes spoken questions from the text: it blanks a key term in an important sentence (preferring terms being defined, such as "is called photosynthesis") and takes the wrong options from the same chapter. Then the spoken retell. No server, no key. |
 | Works offline | Installable from the browser (web app manifest + service worker). The library, Demo Mode, hints, class records and progress open with no connection. Live listening still needs a connection on most phones. |
 | 8 reading languages | Live reading in English, Hindi, Kannada, Tamil, Bengali and now **Marathi, Telugu and Gujarati**, each with a spoken quiz. |
-| Sturdier live tracking | Chrome-shaped speech events (split results, early finals, sessions that end mid-phrase, re-reading) are handled as one utterance (ported from PR 1 by ritwik-mukherjee). |
+| Sturdier live tracking | Chrome-shaped speech events (split results, early finals, sessions that end mid-phrase, re-reading) are handled as one utterance. |
 
 **How it differs from Google's Read Along.** Read Along is a free Android app with levelled stories for
 ages 5 to 11 that works offline. VaniType runs in any Chrome or Edge browser with no install, covers

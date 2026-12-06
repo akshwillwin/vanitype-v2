@@ -9,7 +9,7 @@
 // Android Chrome repeats earlier text inside new final results, so we strip
 // what we have already seen.
 //
-// One utterance, one text (from PR #1 by ritwik-mukherjee). Chrome splits live
+// One utterance, one text. Chrome splits live
 // speech into several results (a stable one and an unstable tail) and often
 // finalises the stable part while the tail is still changing. If each piece
 // went to the reading engine on its own, the tail would be lined up against
