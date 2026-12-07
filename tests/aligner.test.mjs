@@ -51,19 +51,38 @@ check('digit 2 == two', a.done && a.stats().accuracy === 100, a.status.join(',')
 a = new Aligner(mk('Tiny pores on the leaves take in air from outside.'));
 ev = read('tiny pours on the leaves take in air from outside');
 check('homophone pores/pours ok', a.done, a.status.join(',') + JSON.stringify(ev));
-a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'), { strictness: 'strict' });
 ev = read('the farmer carried hairy baskets to the market every morning');
-check('real misread mid-sentence -> stops at it', a.mode === 'hint' && a.hint.index === 3, a.status.join(',') + JSON.stringify(ev));
-a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+check('strict: real misread mid-sentence -> stops at it', a.mode === 'hint' && a.hint.index === 3, a.status.join(',') + JSON.stringify(ev));
+a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'), { strictness: 'strict' });
 ev = read('the farmer carried zebra baskets to the market every morning');
-check('unrelated word + fluent reading -> red mark, no stop', a.done && a.status[3] === 'skipped', a.status.join(',') + JSON.stringify(ev));
+check('strict: unrelated word + fluent reading -> red mark, no stop', a.done && a.status[3] === 'skipped', a.status.join(',') + JSON.stringify(ev));
 
 // 8. pause after a wrong ordinary word -> stumble via tick
-a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'), { strictness: 'strict' });
 const t0 = Date.now();
 a.feed(spokenWords('the farmer carried hello'), t0);
 let e2 = a.tick(t0 + 2000, {});
-check('pause after wrong word -> stumble on tick', e2 && e2.type === 'stumble' && e2.index === 3, JSON.stringify(e2));
+check('strict: pause after wrong word -> stumble on tick', e2 && e2.type === 'stumble' && e2.index === 3, JSON.stringify(e2));
+
+// 8b. default (forgiving): browser mishearings of ORDINARY words never stop a fluent reader
+a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+ev = read('the farmer carried hairy baskets to the market every morning');
+check('default: misheard ordinary word + fluent reading -> no stop, no red', a.done && a.status[3] === 'correct' && !ev.some(e => e.type === 'stumble'), a.status.join(',') + JSON.stringify(ev));
+a = new Aligner(mk('Tiny pores on the leaves are known as stomata.'));
+ev = read('tiny pose on the leaves are known as the matter');
+check('default: tricky word heard as two words -> still a correction', a.mode === 'hint' && a.tokens[a.hint.index].norm === 'stomata', a.status.join(',') + JSON.stringify(ev));
+a = new Aligner(mk('The leaves contain a green pigment called chlorophyll which traps energy from sunlight.'));
+ev = read('the leaves contain a green pigment called chlorophyll withdraps energy from sunlight');
+check('default: two words heard as one ("withdraps") -> no stop', a.done && !ev.some(e => e.type === 'stumble'), a.status.join(',') + JSON.stringify(ev));
+a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+a.feed(spokenWords('the farmer carried hairy'), t0);
+e2 = a.tick(t0 + 2000, {});
+check('default: pause after a near-miss ordinary word -> taken as said', !e2 && a.status[3] === 'correct' && a.cursor === 4, JSON.stringify(e2) + ' ' + a.cursor);
+a = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+a.feed(spokenWords('the farmer carried hairy'), t0);
+ev = a.feed(spokenWords('baskets to the market'), t0 + 500);
+check('default: next batch carries on -> misheard last word accepted, not red', a.status[3] === 'correct' && !ev.some(e => e.type === 'stumble'), a.status.join(',') + JSON.stringify(ev));
 
 // 9. stall
 a = new Aligner(mk('Plants need sunlight to make glucose in their leaves.'));
@@ -138,19 +157,19 @@ console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
   b.feed(spokenWords('this process is cold'));
   check('accent tier: "cold" for "called"', b.status[3] === 'correct', b.status.join(','));
   // live: red as soon as the student moves past a wrong word
-  b = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+  b = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'), { strictness: 'strict' });
   let r = b.interim(spokenWords('the farmer carried hello baskets'), 1000);
-  check('live: wrong word turns red immediately', r.error === 3 && !r.events.length && b.cursor === 3, JSON.stringify(r));
+  check('strict live: wrong word turns red immediately', r.error === 3 && !r.events.length && b.cursor === 3, JSON.stringify(r));
   r = b.interim(spokenWords('the farmer carried heavy baskets'), 1100);
   check('live: red clears if the recogniser revises', r.error === null && b.cursor === 5, JSON.stringify(r) + ' ' + b.cursor);
-  b = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+  b = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'), { strictness: 'strict' });
   b.interim(spokenWords('the farmer carried hello baskets'), 1000);
   r = b.interim(spokenWords('the farmer carried hello baskets to the'), 1200);
-  check('live: correction opens after two more words', r.events.some(e => e.type === 'stumble' && e.index === 3) && b.mode === 'hint', JSON.stringify(r));
-  b = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'));
+  check('strict live: correction opens after two more words', r.events.some(e => e.type === 'stumble' && e.index === 3) && b.mode === 'hint', JSON.stringify(r));
+  b = new Aligner(mk('The farmer carried heavy baskets to the market every morning.'), { strictness: 'strict' });
   b.interim(spokenWords('the farmer carried hello baskets'), 1000);
   const e2 = b.tick(1800, {});
-  check('live: correction opens if the red word stays 0.7s', e2 && e2.type === 'stumble' && e2.index === 3, JSON.stringify(e2));
+  check('strict live: correction opens if the red word stays 0.7s', e2 && e2.type === 'stumble' && e2.index === 3, JSON.stringify(e2));
   b = new Aligner(mk(P7));
   r = b.interim(spokenWords('green plants are the only living things that can make their own food this process is called the leaves contain'), 1000);
   check('live: skipped hard word -> correction', r.events.some(e => e.type === 'stumble' && e.reason === 'skipped') && b.tokens[b.hint.index].norm === 'photosynthesis', JSON.stringify(r.events));
