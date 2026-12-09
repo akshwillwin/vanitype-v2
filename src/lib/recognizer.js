@@ -19,12 +19,58 @@
 // Callbacks get every alternative the recogniser offers, best first:
 //   onFinal(words, text, alternatives)    alternatives = [{ words, text }, …]
 //   onInterim(words, text, alternatives)  fired on every result event
+//
+// Engine (where the words are recognised), fastest first:
+//   on-device   processLocally: no network round trip, works offline (Chrome
+//               139+, per language, after a one-time language-pack download)
+//   cloud       the default server recogniser
+// Input: start(track) feeds the recogniser our own microphone track, cleaned
+// by the browser (noise suppression, echo cancellation, auto gain), and lets
+// mute() silence it while the app talks. Older browsers ignore the track and
+// use the raw microphone, exactly as before.
 import { spokenWords } from './text.js';
 
 export const SpeechRec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
 export const speechSupported = !!SpeechRec;
 export const MAX_ALTERNATIVES = 5;
 const MAX_INTERIM_VARIANTS = 8;
+
+// ── on-device engine ─────────────────────────────────────────────────────
+// 'available' | 'downloadable' | 'downloading' | 'unavailable', per language
+const localState = new Map();
+const pref = { local: true };
+export const localSupported = !!SpeechRec && typeof SpeechRec.available === 'function' && 'processLocally' in SpeechRec.prototype;
+export const phrasesSupported = typeof window !== 'undefined' && typeof window.SpeechRecognitionPhrase === 'function';
+
+// The user can turn the on-device engine off (Settings).
+export function preferLocal(on) { pref.local = !!on; }
+export const localReady = (lang) => pref.local && localSupported && localState.get(lang) === 'available';
+export const localStatusNow = (lang) => (!localSupported ? 'unavailable' : localState.get(lang) || 'unknown');
+
+export async function localStatus(lang) {
+  if (!localSupported) return 'unavailable';
+  const known = localState.get(lang);
+  if (known === 'available' || known === 'downloading') return known;
+  try {
+    const st = await SpeechRec.available({ langs: [lang], processLocally: true });
+    localState.set(lang, st);
+    return st;
+  } catch { localState.set(lang, 'unavailable'); return 'unavailable'; }
+}
+
+// One-time language-pack download, in the background. Resolves true once the
+// pack is installed; the next session then runs on-device.
+export function installLocal(lang) {
+  if (!localSupported || typeof SpeechRec.install !== 'function') return Promise.resolve(false);
+  if (localState.get(lang) === 'available') return Promise.resolve(true);
+  localState.set(lang, 'downloading');
+  return SpeechRec.install({ langs: [lang], processLocally: true })
+    .then((ok) => { localState.set(lang, ok ? 'available' : 'downloadable'); return !!ok; })
+    .catch(() => { localState.set(lang, 'downloadable'); return false; });
+}
+
+const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return Math.round(s[s.length >> 1]); };
+const push = (a, v, max = 40) => { a.push(v); if (a.length > max) a.shift(); };
 
 // Every alternative transcript of one recognition result, best first.
 function altsOf(result) {
@@ -63,8 +109,16 @@ function stripRepeat(text, prev) {
 const asAlternatives = (texts) => texts.map((text) => ({ text, words: spokenWords(text) }));
 
 export class Recognizer {
-  constructor({ lang = 'en-IN', continuous = true, maxAlternatives = MAX_ALTERNATIVES, onFinal, onInterim, onError, onState } = {}) {
+  // local: true / false / 'auto' (on-device when its language pack is ready)
+  // phrases: [{ phrase, boost }] to bias the on-device engine (cloud refuses them)
+  // track: () => MediaStreamTrack | null, the cleaned microphone to listen to
+  constructor({ lang = 'en-IN', continuous = true, maxAlternatives = MAX_ALTERNATIVES, local = 'auto', phrases = null, track = null, onFinal, onInterim, onError, onState } = {}) {
     Object.assign(this, { lang, continuous, maxAlternatives, onFinal, onInterim, onError, onState });
+    this.local = local === 'auto' ? localReady(lang) : !!local && localSupported;
+    this.phrases = phrasesSupported && phrases?.length ? phrases : null;
+    this.track = typeof track === 'function' ? track : null;
+    // what actually happened, for the ?debug overlay and bug reports
+    this.diag = { engine: this.local ? 'on-device' : 'cloud', input: 'mic', sessions: 0, gaps: [], latency: [], cadence: [], errors: [], fallbacks: [] };
     this.want = false;
     this.paused = false;
     this.active = false;
@@ -91,8 +145,16 @@ export class Recognizer {
     rec.continuous = this.continuous;
     rec.interimResults = true;
     rec.maxAlternatives = this.maxAlternatives;
+    if (this.local) {
+      try { rec.processLocally = true; } catch { this.local = false; }
+      if (this.local && this.phrases) {
+        try { rec.phrases = this.phrases.map((p) => new window.SpeechRecognitionPhrase(p.phrase, p.boost ?? 1)); } catch { this.phrases = null; }
+      }
+    }
+    this.diag.engine = this.local ? 'on-device' : 'cloud';
     let lastFinal = ''; // raw text of the last result handed over (Android de-duplication)
     const startedAt = Date.now();
+    let speechAt = 0, lastResultAt = 0;
     this.resultCount = 0;
     this.from = 0;
     this.live = null;
@@ -102,10 +164,20 @@ export class Recognizer {
       if (alts.length) this.onFinal?.(alts[0].words, alts[0].text, alts);
     };
 
-    rec.onstart = () => { this.active = true; this.startRetries = 0; this.onState?.('listening'); };
-    rec.onspeechstart = () => this.onState?.('speech');
+    rec.onstart = () => {
+      this.active = true; this.startRetries = 0;
+      const d = this.diag;
+      d.sessions++;
+      if (this.endedAt) push(d.gaps, Date.now() - this.endedAt);
+      this.onState?.('listening');
+    };
+    rec.onspeechstart = () => { speechAt = Date.now(); this.onState?.('speech'); };
     rec.onresult = (e) => {
       if (this.rec !== rec || this.paused) return;
+      const t = Date.now();
+      if (speechAt) { push(this.diag.latency, t - speechAt); speechAt = 0; } // speech heard → first words back
+      else if (lastResultAt && t - lastResultAt < 2000) push(this.diag.cadence, t - lastResultAt);
+      lastResultAt = t;
       const res = e.results;
       this.resultCount = res.length;
       if (this.from > res.length) this.from = 0; // the browser started a fresh result list
@@ -138,10 +210,17 @@ export class Recognizer {
     rec.onerror = (e) => {
       const code = e.error || 'unknown';
       if (code === 'no-speech' || code === 'aborted') return;
+      push(this.diag.errors, code, 10);
+      // Fall back instead of failing; onend restarts the session at once.
+      const fallback = (what) => { push(this.diag.fallbacks, what, 10); this.retryNow = true; };
+      if (code === 'language-not-supported' && this.local) { this.local = false; localState.set(this.lang, 'downloadable'); fallback('cloud'); return; }
+      if (code === 'phrases-not-supported' && this.phrases) { this.phrases = null; fallback('no-phrases'); return; }
+      if (code === 'audio-capture' && this.track && this.usedTrack) { this.track = null; fallback('raw-mic'); return; }
       if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') this.want = false;
       this.onError?.(code);
     };
     rec.onend = () => {
+      this.endedAt = Date.now();
       const own = this.rec === rec; // false when we stopped it ourselves
       if (own) { this.active = false; this.rec = null; }
       // The session ended on its own with words still live: Chrome will never
@@ -153,6 +232,8 @@ export class Recognizer {
       if (!this.want || this.paused) { this.onState?.('idle'); return; }
       // Restart at once so no speech falls into a gap; back off only if the
       // service keeps ending immediately (offline, service busy).
+      // a fallback (see onerror) restarts at once and is not a failing service
+      if (this.retryNow) { this.retryNow = false; this._spawn(); return; }
       this.quickEnds = Date.now() - startedAt < 1500 ? this.quickEnds + 1 : 0;
       if (this.quickEnds > 6) { this.want = false; this.onError?.('network'); this.onState?.('idle'); return; }
       if (this.quickEnds <= 1) this._spawn();
@@ -160,7 +241,12 @@ export class Recognizer {
     };
 
     this.rec = rec;
-    try { rec.start(); } catch (err) {
+    const track = this.track?.();
+    this.usedTrack = !!track && track.readyState === 'live';
+    this.diag.input = this.usedTrack ? 'cleaned track' : 'mic';
+    try { if (this.usedTrack) rec.start(track); else rec.start(); } catch (err) {
+      // a browser that knows start() but not start(track): use the microphone
+      if (this.usedTrack && err?.name === 'TypeError') { this.rec = null; this.track = null; push(this.diag.fallbacks, 'raw-mic', 10); this._spawn(); return; }
       this.rec = null;
       // The previous session has not let go of the mic yet: try again shortly
       // instead of silently going deaf.
@@ -175,8 +261,11 @@ export class Recognizer {
 
   // Keep listening but ignore everything until unmute(); speech that began
   // while muted (the app's own voice) is dropped even if it finalises later.
+  // With a cleaned track, the recogniser hears silence while the app talks, so
+  // no result starts during the coach's voice and swallows the student's reply.
   mute() {
     this.muted = true;
+    this._feed(false);
     this.live = null;
     this.onInterim?.([], '', []);
   }
@@ -184,6 +273,7 @@ export class Recognizer {
   unmute() {
     if (!this.muted) return;
     this.muted = false;
+    this._feed(true);
     this.from = this.resultCount; // a result still live now began while we were talking
     if (!this.active && this.want && !this.paused) this._spawn();
   }
@@ -204,9 +294,21 @@ export class Recognizer {
     this._spawn();
   }
 
+  _feed(on) {
+    const t = this.track?.();
+    if (t && t.readyState === 'live') t.enabled = on;
+  }
+
+  // median timings in ms, for the ?debug overlay
+  summary() {
+    const d = this.diag;
+    return { engine: d.engine, input: d.input, sessions: d.sessions, restartGapMs: median(d.gaps), speechToWordsMs: median(d.latency), resultEveryMs: median(d.cadence), errors: d.errors.slice(-3), fallbacks: d.fallbacks.slice(-3) };
+  }
+
   stop() {
     this.want = false;
     this.paused = false;
+    if (this.muted) this._feed(true);
     this.muted = false;
     const r = this.rec;
     this.rec = null;

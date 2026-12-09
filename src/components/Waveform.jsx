@@ -1,9 +1,12 @@
 import { useEffect, useRef } from 'react';
+import { micLevel } from '../lib/mic.js';
 
 // Live mic pulse. Reads a 0..1 level from a ref every frame (no re-renders).
 export default function Waveform({ levelRef, active, bars = 7, className = '' }) {
   const refs = useRef([]);
   useEffect(() => {
+    // idle: draw the flat bars once instead of animating nothing every frame
+    if (!active) { refs.current.forEach((el) => { if (el) el.style.transform = 'scaleY(.14)'; }); return undefined; }
     let raf, smooth = 0, phase = 0;
     const loop = () => {
       const target = active ? Math.min(1, levelRef?.current ?? 0) : 0;
@@ -33,36 +36,19 @@ export default function Waveform({ levelRef, active, bars = 7, className = '' })
   );
 }
 
-// Real microphone level via getUserMedia + AnalyserNode (desktop only:
-// on Android a second mic stream can block speech recognition).
+// Real microphone level from the shared, cleaned mic stream (src/lib/mic.js),
+// the same one the recogniser listens to. No stream (Android, mic blocked):
+// the waveform falls back to pulses fed by speech events.
 export function useMicLevel(levelRef, enabled) {
   useEffect(() => {
-    if (!enabled || /Android/i.test(navigator.userAgent) || !navigator.mediaDevices?.getUserMedia) return undefined;
-    let stream, ctx, raf, cancelled = false;
-    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then((s) => {
-      if (cancelled) { s.getTracks().forEach((t) => t.stop()); return; }
-      stream = s;
-      ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const src = ctx.createMediaStreamSource(s);
-      const an = ctx.createAnalyser();
-      an.fftSize = 512;
-      src.connect(an);
-      const buf = new Uint8Array(an.fftSize);
-      const loop = () => {
-        an.getByteTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
-        const rms = Math.sqrt(sum / buf.length);
-        levelRef.current = Math.max(levelRef.current * 0.9, Math.min(1, rms * 5));
-        raf = requestAnimationFrame(loop);
-      };
-      loop();
-    }).catch(() => { /* fine: waveform falls back to speech-event pulses */ });
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
-      stream?.getTracks().forEach((t) => t.stop());
-      try { ctx?.close(); } catch { /* ignore */ }
+    if (!enabled) return undefined;
+    let raf;
+    const loop = () => {
+      const v = micLevel();
+      if (v != null) levelRef.current = Math.max(levelRef.current * 0.9, v);
+      raf = requestAnimationFrame(loop);
     };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
   }, [enabled, levelRef]);
 }

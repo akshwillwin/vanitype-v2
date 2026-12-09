@@ -155,6 +155,8 @@ export function SettingsPanel({ settings, set, onClose, onReset, voicesInfo }) {
       <Seg label="Demo Mode student reads aloud" value={settings.demoVoice} onChange={(v) => set({ demoVoice: v })} options={[[true, 'On'], [false, 'Silent']]} />
       <Seg label="Soft buzz and chime" value={settings.sound} onChange={(v) => set({ sound: v })} options={[[true, 'On'], [false, 'Off']]} />
       <Seg label="Show what the mic heard" value={settings.showHeard} onChange={(v) => set({ showHeard: v })} options={[[true, 'On'], [false, 'Off']]} />
+      <Seg label="Speech recognition" value={settings.engine} onChange={(v) => set({ engine: v })} options={[['auto', 'On this device when ready (faster)'], ['cloud', 'Always online']]} />
+      <p className="mt-1 text-[12px] text-sub">On this device: no network delay and works offline, after a one-time language download in Chrome (English and Hindi today). Until it is ready, VaniType uses online recognition.</p>
       <p className="mt-4 text-[12px] text-sub">Voices on this device: {voicesInfo}</p>
       <div className="mt-5 flex items-center gap-3">
         {!confirm ? <button onClick={() => setConfirm(true)} className="btn btn-ghost text-coral">Reset my progress</button>

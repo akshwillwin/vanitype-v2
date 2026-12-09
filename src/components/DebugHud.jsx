@@ -1,0 +1,49 @@
+import { useEffect, useReducer } from 'react';
+import { localStatusNow } from '../lib/recognizer.js';
+import { micTrack } from '../lib/mic.js';
+
+// Open the app with ?debug to see where the time goes on THIS device:
+//   voice → words   the student starts speaking (mic level) → first words back
+//   speech → words  the browser's own speech-start → first words, per session
+//   result every    how often the recogniser sends live updates
+//   restart gap     dead time when the browser ends a session and we restart
+//   app             time VaniType itself spends on each update
+// "Copy" puts it all on the clipboard for a bug report.
+export const DEBUG = (() => { try { return /[?&#]debug\b/.test(location.search + location.hash); } catch { return false; } })();
+
+const median = (a) => { if (!a?.length) return null; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+
+// record one timing (ms) on the session, ignoring a missing start
+export function sample(s, key, from, to) {
+  if (!s || !from) return;
+  const list = (s.debug ??= {})[key] ??= [];
+  list.push(to - from);
+  if (list.length > 60) list.shift();
+}
+
+export default function DebugHud({ recRef, sessionRef, lang }) {
+  const [, tick] = useReducer((x) => x + 1, 0);
+  useEffect(() => { const id = setInterval(tick, 500); return () => clearInterval(id); }, []);
+  const r = recRef.current?.summary?.();
+  const d = sessionRef.current?.debug || {};
+  const t = micTrack()?.getSettings?.() || {};
+  const ms = (v) => (v == null ? '–' : `${Math.round(v)} ms`);
+  const rows = [
+    ['engine', r ? `${r.engine} · ${r.input}` : 'not listening'],
+    ['on-device pack', `${lang}: ${localStatusNow(lang)}`],
+    ['mic cleanup', micTrack() ? `noise ${t.noiseSuppression ? 'on' : 'off'} · echo ${t.echoCancellation ? 'on' : 'off'} · gain ${t.autoGainControl ? 'on' : 'off'}` : 'raw microphone'],
+    ['voice → words', `${ms(median(d.voiceToWords))} (n=${d.voiceToWords?.length || 0})`],
+    ['speech → words', ms(r?.speechToWordsMs)],
+    ['result every', ms(r?.resultEveryMs)],
+    ['restart gap', `${ms(r?.restartGapMs)} · sessions ${r?.sessions ?? 0}`],
+    ['app per update', `${(median(d.appMs) ?? 0).toFixed(1)} ms`],
+    ['errors', [...(r?.errors || []), ...(r?.fallbacks || []).map((f) => `→${f}`)].join(' ') || 'none'],
+  ];
+  const copy = () => { try { navigator.clipboard.writeText(JSON.stringify({ ua: navigator.userAgent, lang, rec: r, voiceToWords: d.voiceToWords, appMs: d.appMs, mic: t }, null, 1)); } catch { /* ignore */ } };
+  return (
+    <div className="fixed bottom-3 left-3 z-50 w-[300px] border border-bright bg-ink/95 p-3 font-mono text-[11px] leading-[1.6] text-text shadow-lg" aria-hidden="true">
+      <div className="mb-1 flex items-center justify-between"><span className="caps text-[10px]">speech debug</span><button onClick={copy} className="underline">copy</button></div>
+      {rows.map(([k, v]) => <div key={k} className="flex justify-between gap-2"><span className="text-sub">{k}</span><span className="text-right text-bright">{v}</span></div>)}
+    </div>
+  );
+}

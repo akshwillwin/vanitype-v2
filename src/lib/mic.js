@@ -1,0 +1,84 @@
+// One shared microphone stream, cleaned by the browser's own audio processing
+// (noise suppression, echo cancellation, automatic gain), used for BOTH:
+//   - the recogniser, through SpeechRecognition.start(track), so it hears the
+//     cleaned voice instead of the raw room, and
+//   - the level meter (and voice-onset timing for the ?debug overlay).
+// Before this, the meter opened a second capture of its own next to the
+// recogniser's, so the mic was captured twice.
+//
+// Android: a second capture next to the recogniser's can block recognition, so
+// no stream is opened there unless ?mic=track asks for it (to test a device
+// whose Chrome takes a track). Everything fails quietly: no stream means the
+// recogniser uses the microphone directly, as before.
+import { SpeechRec } from './recognizer.js';
+
+const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+export const ANDROID = /Android/i.test(ua);
+// start(track) shipped in Chrome alongside processLocally; older browsers would
+// ignore the track, which is harmless but leaves the noise filter unused.
+export const TRACK_INPUT = !!SpeechRec && 'processLocally' in SpeechRec.prototype;
+const override = (() => { try { return new URLSearchParams(location.search).get('mic'); } catch { return null; } })();
+
+// open a stream at all? (desktop: yes, for the meter even on older browsers)
+export const wantMic = () => typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
+  && override !== 'off' && (!ANDROID || override === 'track');
+// hand its track to the recogniser?
+export const wantTrackInput = () => wantMic() && (TRACK_INPUT || override === 'track');
+
+let mic = null;     // { stream, track, ctx, an, buf }
+let opening = null;
+const VOICE = 0.06; // RMS above this is voice, not room noise (after noise suppression)
+const vad = { loud: false, quietSince: 0, onsetAt: 0 };
+
+export function openMic() {
+  if (mic?.track.readyState === 'live') return Promise.resolve(mic);
+  if (opening) return opening;
+  opening = navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  }).then((stream) => {
+    const track = stream.getAudioTracks()[0];
+    let ctx = null, an = null;
+    try {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      an = ctx.createAnalyser();
+      an.fftSize = 512;
+      ctx.createMediaStreamSource(stream).connect(an);
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    } catch { an = null; }
+    mic = { stream, track, ctx, an, buf: an ? new Uint8Array(an.fftSize) : null };
+    return mic;
+  }).catch(() => null).finally(() => { opening = null; });
+  return opening;
+}
+
+export function closeMic() {
+  const m = mic;
+  mic = null;
+  if (!m) return;
+  m.stream.getTracks().forEach((t) => t.stop());
+  try { m.ctx?.close(); } catch { /* ignore */ }
+}
+
+export const micTrack = () => (mic?.track.readyState === 'live' ? mic.track : null);
+
+// 0..1 level of the cleaned signal (null with no stream). Also notes when the
+// student starts to speak after a pause, for latency measurement.
+export function micLevel(now = performance.now()) {
+  if (!mic?.an || !mic.track.enabled) return null;
+  mic.an.getByteTimeDomainData(mic.buf);
+  let sum = 0;
+  for (let i = 0; i < mic.buf.length; i++) { const v = (mic.buf[i] - 128) / 128; sum += v * v; }
+  const rms = Math.sqrt(sum / mic.buf.length);
+  if (rms >= VOICE) {
+    if (!vad.loud && now - vad.quietSince > 500) vad.onsetAt = now;
+    vad.loud = true;
+  } else if (vad.loud) { vad.loud = false; vad.quietSince = now; }
+  return Math.min(1, rms * 5);
+}
+
+// When did the current stretch of speech begin? Read once, by the first result.
+export function takeVoiceOnset() {
+  const t = vad.onsetAt;
+  vad.onsetAt = 0;
+  return t;
+}

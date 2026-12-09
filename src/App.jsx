@@ -4,7 +4,8 @@ import { BANDS, NATIVE_DICT, PASSAGES } from './data/passages.js';
 import { DICT, GLOBAL_ALTS } from './data/dictionary.js';
 import { STOPWORDS, isLatin, syllabify, tokenize, wordCount } from './lib/text.js';
 import { Aligner } from './lib/aligner.js';
-import { Recognizer, micErrorMessage, speechSupported } from './lib/recognizer.js';
+import { Recognizer, installLocal, localStatus, micErrorMessage, preferLocal, speechSupported } from './lib/recognizer.js';
+import { ANDROID, closeMic, micTrack, openMic, takeVoiceOnset, wantMic, wantTrackInput } from './lib/mic.js';
 import { pickDemoStumbles, runDemo } from './lib/demo.js';
 import { getVoices, hasVoiceFor, isSpeaking, pickStudentVoice, primeSpeech, softBuzz, softChime, speak, stopSpeaking, unlockAudio } from './lib/audio.js';
 import { LANGS, SR_LANG, langName } from './lib/i18n.js';
@@ -20,8 +21,9 @@ import { AboutPanel, LibraryPanel, NcertImporter, ProgressPanel, SettingsPanel }
 import Landing from './components/Landing.jsx';
 import ClassPanel from './components/ClassPanel.jsx';
 import { BadgeLogo } from './components/Brand.jsx';
+import DebugHud, { DEBUG, sample } from './components/DebugHud.jsx';
 
-const DEFAULTS = { hintLang: 'hi', mode: 'full', accent: 'indian', strictness: 'standard', quizOwn: true, stallSec: 6.5, sound: true, showHeard: true, demoVoice: true, band: '6-8', passageId: 'c7-photo' };
+const DEFAULTS = { hintLang: 'hi', mode: 'full', accent: 'indian', strictness: 'standard', quizOwn: true, stallSec: 6.5, engine: 'auto', sound: true, showHeard: true, demoVoice: true, band: '6-8', passageId: 'c7-photo' };
 const EMBEDDED = (() => { try { return window.self !== window.top; } catch { return true; } })();
 // Opened straight from a file (or plain http): Chrome cannot remember mic permission.
 const NO_PERSIST_MIC = (() => { try { return location.protocol === 'file:' || (!window.isSecureContext && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)); } catch { return false; } })();
@@ -44,6 +46,22 @@ function buildTokens(p) {
     const isName = !entry && isLatin(n) && n !== 'i' && (KNOWN_NAMES.has(n) || (!sentenceStart && /^[A-Z]/.test(word) && !STOPWORDS.has(n)));
     return { ...tk, isStop: STOPWORDS.has(n), isDict: !!entry, isName, tricky: !!entry || auto, alts };
   });
+}
+
+// Words the on-device recogniser should expect, to bias it towards this
+// passage. Names are boosted most (recognisers mangle Indian names). The tricky
+// words being taught are never boosted: a misreading must still come through
+// as heard. Strict mode biases names only.
+function biasPhrases(tokens, strict) {
+  const out = new Map();
+  tokens.forEach((t) => {
+    const w = t.display.replace(/[^\p{L}\p{M}\p{N}'’-]/gu, '');
+    const key = w.toLowerCase();
+    if (!w || t.isStop || t.tricky || out.has(key)) return;
+    if (t.isName) out.set(key, { phrase: w, boost: 2.5 });
+    else if (!strict && Array.from(t.norm).length >= 5) out.set(key, { phrase: w, boost: 1 });
+  });
+  return [...out.values()].slice(0, 80);
 }
 
 // The passage text. Memoised: it redraws only when reading progress changes,
@@ -86,6 +104,7 @@ function LiveStats({ sessionRef, phase, mode }) {
 export default function App() {
   const [data, setData] = useState(() => store.load());
   const settings = { ...DEFAULTS, ...data.settings };
+  preferLocal(settings.engine !== 'cloud'); // the quiz's recogniser follows it too
   const setSettings = useCallback((patch) => setData((d) => { const n = { ...d, settings: { ...DEFAULTS, ...d.settings, ...patch } }; store.save(n); return n; }), []);
   const customs = data.customs || [];
   const students = data.students || [];
@@ -153,6 +172,7 @@ export default function App() {
     demoRef.current?.abort(); demoRef.current = null;
     clearInterval(timerRef.current);
     stopSpeaking();
+    closeMic();
     setMicState('idle');
   };
 
@@ -191,15 +211,37 @@ export default function App() {
         isHintReady: () => !!hintRef.current?.ready, onLevel: (v) => { levelRef.current = v; },
       });
     } else {
-      const rec = new Recognizer({
-        lang: SR_LANG[passage.lang] || 'en-IN',
-        onFinal: (w, _text, alts) => H.current.onFinal(w, alts),
-        onInterim: (w, _text, alts) => H.current.onInterim(w, alts),
-        onState: (st) => setMicState(st === 'idle' ? 'idle' : 'listening'),
-        onError: (code) => setMicError(micErrorMessage(code)),
+      // Before listening: is the on-device engine ready for this language (no
+      // network round trip), and open the cleaned mic stream the recogniser
+      // will listen to. Both are quick once permission is given; either one
+      // failing just means cloud recognition / the raw microphone, as before.
+      const lang = SR_LANG[passage.lang] || 'en-IN';
+      setMicState('starting');
+      Promise.all([
+        settings.engine !== 'cloud' ? localStatus(lang) : 'off',
+        // a mic prompt left unanswered must not hold up listening forever
+        wantMic() ? Promise.race([openMic(), new Promise((res) => setTimeout(() => res(null), 10000))]) : null,
+      ]).then(([local]) => {
+        if (S.current !== s || s.ended) {
+          // stopped while getting ready: release the mic unless a new live session took it
+          if (!S.current || S.current.ended || S.current.demo) closeMic();
+          return;
+        }
+        // one-time language-pack download in the background: on-device from the next reading
+        if (local === 'downloadable' && !ANDROID && !navigator.connection?.saveData) installLocal(lang);
+        const rec = new Recognizer({
+          lang,
+          local: local === 'available',
+          phrases: biasPhrases(tokens, settings.strictness === 'strict'),
+          track: wantTrackInput() ? micTrack : null,
+          onFinal: (w, _text, alts) => H.current.onFinal(w, alts),
+          onInterim: (w, _text, alts) => H.current.onInterim(w, alts),
+          onState: (st) => setMicState(st === 'idle' ? 'idle' : 'listening'),
+          onError: (code) => setMicError(micErrorMessage(code)),
+        });
+        recRef.current = rec;
+        rec.start();
       });
-      recRef.current = rec;
-      rec.start();
     }
     timerRef.current = setInterval(() => H.current.tick(), 250);
   };
@@ -216,19 +258,23 @@ export default function App() {
       return;
     }
     const now = Date.now();
-    if (words.length) { if (!s.first) s.first = now; s.interimAt = now; levelRef.current = Math.max(levelRef.current, 0.75); }
+    const t0 = performance.now();
+    if (words.length) { if (!s.first) s.first = now; s.interimAt = now; levelRef.current = Math.max(levelRef.current, 0.75); if (DEBUG) sample(s, 'voiceToWords', takeVoiceOnset(), t0); }
     s.interimActive = words.length > 0;
     const r = s.al.interim(words, now, alts);
     setPreview(r.preview);
     setLiveErr(r.error);
     if (settings.showHeard) { const shown = words.join(' '); setHeard((h) => (h.interim === shown ? h : { ...h, interim: shown })); }
     if (r.events.length) { H.current.handle(r.events); force(); } else if (r.committed) force();
+    if (DEBUG) sample(s, 'appMs', t0, performance.now());
   };
 
   H.current.onFinal = (words, alts) => {
     const s = S.current;
     if (!s || s.ended || s.hintMuted || (!s.demo && isSpeaking())) return;
     const now = Date.now();
+    const t0 = performance.now();
+    if (DEBUG) sample(s, 'voiceToWords', takeVoiceOnset(), t0);
     if (!s.first) s.first = now - words.length * 380;
     s.interimActive = false;
     levelRef.current = 0.9;
@@ -238,6 +284,7 @@ export default function App() {
     if (settings.showHeard) setHeard((h) => ({ final: `${h.final} ${words.join(' ')}`.trim().split(' ').slice(-12).join(' '), interim: '' }));
     H.current.handle(evs);
     force();
+    if (DEBUG) sample(s, 'appMs', t0, performance.now());
   };
 
   H.current.handle = (evs) => {
@@ -664,6 +711,7 @@ export default function App() {
         onRemove={(id) => updateData((d) => removeStudent(d, id))}
         onSelect={(id) => updateData((d) => ({ ...d, activeStudent: id }))} />}
       {panel === 'about' && <AboutPanel onClose={() => setPanel(null)} />}
+      {DEBUG && view === 'read' && <DebugHud recRef={recRef} sessionRef={S} lang={SR_LANG[passage.lang] || 'en-IN'} />}
     </div>
   );
 }

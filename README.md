@@ -72,6 +72,26 @@ Settings → Pages → Source: GitHub Actions) and keeps `docs/index.html` in st
 Keyboard: `space` start · `esc` stop · `tab`+`enter` restart · in a hint: `r` replay, `l` slow, `s` skip.
 
 
+## Speed and noise
+
+- **On-device recognition.** In Chrome 139+ VaniType checks whether the browser can recognise the reading
+  language on the device (`processLocally`). If it can, there is no network round trip and listening works
+  offline. If the language pack is only downloadable, Chrome fetches it once in the background on desktop, and
+  the next reading runs on-device. Until then, and for languages without a pack, online recognition is used.
+  The on-device engine is also told to expect the passage's names and ordinary words (`phrases`). The tricky
+  words being taught are never boosted, so a misreading still comes through. Settings → Speech recognition →
+  "Always online" turns this off.
+- **One cleaned microphone.** The mic is opened once with the browser's noise suppression, echo cancellation
+  and automatic gain, and that track goes to the recogniser (`start(track)`) as well as the level meter. While
+  the coach speaks, the track is silenced, so the recogniser never hears the coach and never swallows the
+  student's reply. Older browsers ignore the track and listen to the raw mic as before. On Android nothing
+  changes unless `?mic=track` is added (needs a device test).
+- **Fallbacks, never errors.** Pack missing → online. Phrases refused → without them. Track refused → raw mic.
+- **Measure it on your device.** Open the app with `?debug` for a live overlay with the engine, mic cleanup,
+  voice→words latency, update rate, restart gaps and the app's own time per update. "copy" puts it all on the
+  clipboard for a bug report. Measured in Chromium, the app's own work per update is about 2 ms (about 12 ms with the CPU slowed 6×),
+  so any lag you see comes from the recogniser.
+
 ## Live feedback while you read
 
 - Matching runs on every recogniser event, interim or final. A word that matches exactly turns solid the
