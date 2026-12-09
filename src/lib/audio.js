@@ -100,7 +100,9 @@ const alive = new Set(); // Chrome can garbage-collect an utterance mid-speech a
 export function speak(text, { lang = 'en', accent = 'indian', rate = 0.9, pitch = 1, voice, volume = 1, onWord, onStart } = {}) {
   return new Promise((resolve) => {
     const synth = window.speechSynthesis;
-    const str = String(text || '').trim();
+    let str = String(text || '').trim();
+    // a lone "a" is read as the letter ("ay"); as a word it is the weak "uh"
+    if (/^en/.test(lang) && /^a[.,;:!?'"”’)]*$/i.test(str)) str = 'uh';
     const est = Math.min(15000, 600 + str.length * 70 / rate);
     let done = false;
     let u = null;

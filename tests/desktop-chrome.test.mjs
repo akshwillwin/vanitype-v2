@@ -9,6 +9,8 @@
 //     "dispersal") is not a wrong reading of the next word
 //   - after a card, words lost and one misheard ("plants go away")
 //   - the first word read before the recogniser woke (iPhone) is not a skip
+//   - "a new shore" heard as "newshore": no card on "a"
+//   - strict mode: "are" heard as "a" is no card (small words never get one)
 // Replay heard phrases through the REAL Recognizer + Aligner like desktop
 // Chrome: each phrase grows word by word as a live result, then finalises.
 class MockRec { static last = null; constructor() { MockRec.last = this; } start() { this.onstart?.(); } abort() { this.onend?.(); } stop() { this.onend?.(); } }
@@ -23,8 +25,8 @@ const KNOWN = new Set(['meena', 'arjun', 'ambedkar', 'india']);
 function build(p) { const tk = tokenize(p.text); return tk.map((t, i) => { const e = DICT[t.norm]; const word = t.display.replace(/^[^\p{L}]+/u, ''); const ss = i === 0 || /[.!?"“”]$/.test(tk[i - 1].display);
   return { ...t, isStop: STOPWORDS.has(t.norm), isDict: !!e, alts: [...(e?.alt || []), ...(GLOBAL_ALTS[t.norm] || [])].map((a) => a.replace(/[\s-]/g, '')), isName: !e && isLatin(t.norm) && (KNOWN.has(t.norm) || (!ss && /^[A-Z]/.test(word) && !STOPWORDS.has(t.norm))) }; }); }
 // script: list of steps: 'live:text' | 'final:text' | 'phrase:text' (grows then finalises) | 'wait:ms' | 'skip'
-function replay(id, script, { muteMs = 1500 } = {}) {
-  const p = PASSAGES.find((x) => x.id === id); const toks = build(p); const al = new Aligner(toks);
+function replay(id, script, { muteMs = 1500, strictness = 'standard' } = {}) {
+  const p = PASSAGES.find((x) => x.id === id); const toks = build(p); const al = new Aligner(toks, { strictness });
   let now = 1000; const log = []; let rec; let mutedUntil = 0;
   const handle = (evs) => evs.forEach((e) => { if (e.type === 'stumble') { log.push(`CARD ${toks[e.index].norm} (${e.reason}${e.heard ? ', heard ' + e.heard : ''})`); rec.mute(); mutedUntil = now + muteMs; } else if (e.type !== 'done') log.push(`[${e.type} ${toks[e.index]?.norm ?? ''}]`); if (e.type === 'moved-on' || e.type === 'recovered') rec.unmute(); });
   const T = (k, w) => { if (process.env.TRACE) log.push(`  ${k} "${w.join(' ')}" -> cursor ${al.cursor} (${toks[al.cursor]?.norm}) mode ${al.mode} utt ${JSON.stringify(al.utt)} carry ${al.carry}`); };
@@ -71,6 +73,22 @@ r = replay('c9-cell', ['phrase:living organism from a tiny amoeba to a giant ban
 check('first word read before the recogniser woke: not marked skipped', r.marks.every((m) => !m.startsWith('every=')), r.marks.slice(0, 3).join(' '));
 r = replay('c9-cell', ['phrase:every living organism from a', 'phrase:amoeba to a giant banyan tree is made of cells']);
 check('a real skip later on is still marked', r.marks.some((m) => m === 'tiny=skipped'), r.marks.slice(0, 3).join(' '));
+
+// on-device Chrome ran "new shore" together and dropped "a": the card on "a"
+// then could never be passed (the coach said "ay", the reader "a", heard "on")
+const UNTIL = SEEDS.slice(0, 4).map((x) => 'phrase:' + x);
+r = replay('c5-seeds', [...UNTIL, 'phrase:until they reach newshore', 'phrase:' + L, 'wait:3000']);
+check('"a new shore" heard as "newshore": no card, nothing marked', !cards(r).length && !r.marks.some((m) => /^(a|new|shore)=(skipped|missed|recovered)/.test(m)), cards(r).join(' ') + ' ' + r.marks.filter((m) => /^(a|new|shore)=(skipped|missed|recovered)/.test(m)).join(' '));
+r = replay('c5-seeds', [...UNTIL, 'phrase:until they reach', 'phrase:newshore', 'phrase:' + L, 'wait:3000']);
+check('"newshore" as a phrase of its own: no card', !cards(r).length && !r.marks.some((m) => /^(a|new|shore)=(skipped|missed|recovered)/.test(m)), cards(r).join(' ') + ' ' + r.marks.filter((m) => /^(a|new|shore)=(skipped|missed|recovered)/.test(m)).join(' '));
+for (const strictness of ['standard', 'strict']) {
+  r = replay('c5-seeds', [P[0], 'phrase:some seeds like those of the cotton plant a light and fluffy', 'phrase:so the wind carries them across fields'], { strictness });
+  check(`${strictness}: "are" heard as "a": no card`, !cards(r).length, cards(r).join(' '));
+  r = replay('c5-seeds', [...P, 'phrase:many seeds have tiny hooks lets stick to the fur of animals or to our clothes'], { strictness });
+  check(`${strictness}: "that" heard as "lets": no card`, !cards(r).length, cards(r).join(' '));
+}
+r = replay('c5-seeds', [P[0], 'phrase:some seeds like those of the cotton plant are lies and fluffy', 'wait:3000'], { strictness: 'strict' });
+check('strict: an ordinary word misread still gets its card', cards(r).some((c) => c.startsWith('CARD light')), cards(r).join(' '));
 
 console.log(fails ? `\n${fails} FAILED (desktop chrome)` : '\nALL DESKTOP CHROME PASS');
 process.exit(fails ? 1 : 0);

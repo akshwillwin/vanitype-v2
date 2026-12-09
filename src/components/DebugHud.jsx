@@ -63,7 +63,7 @@ export default function DebugHud({ recRef, sessionRef, lang }) {
     const al = sessionRef.current?.al;
     const t0 = al?.log?.[0]?.t || 0;
     const events = al ? al.log.map((e) => `${((e.t - t0) / 1000).toFixed(1)}s ${e.type}${e.reason ? '/' + e.reason : ''} "${al.tokens[e.index]?.norm ?? ''}"${e.heard ? ' heard "' + e.heard + '"' : ''}`) : [];
-    try { navigator.clipboard.writeText(JSON.stringify({ ua: navigator.userAgent, device: device(), lang, onDevicePack: localStatusNow(lang), rec: r ?? 'never started', events, heardFinals: d.finals, voiceToWords: d.voiceToWords, appMsMedian: median(d.appMs), mic: last.mic ?? 'no cleaned stream' }, null, 1)); } catch { /* ignore */ }
+    try { navigator.clipboard.writeText(JSON.stringify({ ua: navigator.userAgent, device: device(), lang, strictness: al?.strictness, onDevicePack: localStatusNow(lang), rec: r ?? 'never started', events, heardFinals: d.finals, voiceToWords: d.voiceToWords, appMsMedian: median(d.appMs), mic: last.mic ?? 'no cleaned stream' }, null, 1)); } catch { /* ignore */ }
   };
   return (
     <div className="fixed bottom-3 left-3 z-50 w-[300px] border border-bright bg-ink/95 p-3 font-mono text-[11px] leading-[1.6] text-text shadow-lg" aria-hidden="true">

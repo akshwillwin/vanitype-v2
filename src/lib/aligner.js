@@ -64,6 +64,7 @@ export class Aligner {
     // teacher picked "strict", an ordinary word that does not match is taken as
     // misheard when the reading carries straight on (see resync); only the tricky
     // vocabulary being taught, and a real stall, open a correction.
+    this.strictness = strictness;
     this.forgiving = strictness !== 'strict';
     this.log = [];
     this.utt = null; // token range committed from the current live utterance
@@ -199,12 +200,18 @@ export class Aligner {
     if (extra) return { words: extra + 1, tokens: 1, heard: ws.slice(i, i + extra + 1).join(' ') };
     const t1 = this.tokens[c + 1];
     if (t1 && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w)) return { words: 1, tokens: 2, heard: w };
-    if (t.isStop && t1 && this.strong(t1, w)) return { words: 0, tokens: 1, heard: null }; // dropped "the"/"a"
+    if (t.isStop && t1 && (this.strong(t1, w) || this.pairAt(c + 1, w))) return { words: 0, tokens: 1, heard: null }; // dropped "the"/"a" ("a newshore")
     if (t.isName && (this.nameOk(t, w) || (t1 && ws[i + 1] && this.strong(t1, ws[i + 1])) || (t1 && this.strong(t1, w)))) {
       return t1 && this.strong(t1, w) ? { words: 0, tokens: 1, heard: null } : { words: 1, tokens: 1, heard: w };
     }
     if (this.close(t, w)) return { words: 1, tokens: 1, heard: w };
     return null;
+  }
+
+  // two tokens heard as one word ("newshore" for "new shore")
+  pairAt(j, w) {
+    const t = this.tokens[j], t1 = this.tokens[j + 1];
+    return !!(t && t1 && w && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w));
   }
 
   concatMatch(tok, words, i, fn = this.strong.bind(this)) {
@@ -538,6 +545,11 @@ export class Aligner {
       if (t1 && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w)) {
         this.mark(c, 'correct', w); this.advance(now); this.mark(c + 1, 'correct', w); this.advance(now); continue;
       }
+      // "a" dropped and the next two words run together ("reach newshore")
+      if (t.isStop && this.pairAt(c + 1, w)) {
+        this.mark(c, 'correct'); this.advance(now);
+        this.mark(c + 1, 'correct', w); this.advance(now); this.mark(c + 2, 'correct', w); this.advance(now); continue;
+      }
 
       // jumped ahead (skipped one or more words)? move the pointer
       let jumped = this.jumpAt(words, i);
@@ -779,8 +791,14 @@ export class Aligner {
           if (tricky >= 0) { this.stumble(tricky, 'mispronounced', w, now, out.events); return out; }
           i += step.words; out.committed += step.tokens; continue;
         }
-        // "the", "a", "of" are never worth stopping a reader for
-        if (this.tokens[c].isStop && ws.length - 1 - i >= 2) { this.mark(c, 'correct'); this.advance(now); out.committed++; continue; }
+      }
+      // "the", "a", "are" are never worth stopping a reader for, in any mode:
+      // recognisers drop and mangle small words all the time, and a card on
+      // "a" is one the reader can never pass ("a" heard as "on", again and again)
+      if (this.tokens[c].isStop && ws.length - 1 - i >= 2) {
+        // heard as another small word ("a" for "are") when the next word fits; else dropped
+        const swapped = !this.strong(this.tokens[c + 1], w) && this.strong(this.tokens[c + 1], ws[i + 1]);
+        this.mark(c, 'correct'); this.advance(now); out.committed++; if (swapped) i++; continue;
       }
       // a wrong word at the cursor, and the student has already said more
       err = { index: c, heard: w };
@@ -800,7 +818,7 @@ export class Aligner {
       const tok = this.tokens[err.index];
       // an ordinary word may well be misheard: no red, no timer; only words that
       // keep failing to line up (three more, none fitting) open a correction
-      const soft = this.forgiving && !tok.isDict;
+      const soft = (this.forgiving && !tok.isDict) || tok.isStop;
       this.liveErr = { ...err, soft, since: same ? this.liveErr.since : now };
       if (newer >= (soft ? 3 : 2) || (!soft && now - this.liveErr.since >= 450)) {
         this.stumble(err.index, this.attempt(tok, err.heard) ? 'mispronounced' : 'struggling', err.heard, now, out.events);
@@ -862,6 +880,8 @@ export class Aligner {
       const extra = this.concatMatch(t, words, i);
       if (extra) { c++; count++; i += extra; continue; }
       if (t.isStop && this.strong(this.tokens[c + 1], words[i])) { c += 2; count += 2; continue; }
+      if (this.pairAt(c, words[i])) { c += 2; count += 2; continue; }
+      if (t.isStop && this.pairAt(c + 1, words[i])) { c += 3; count += 3; continue; }
       break;
     }
     return count;
