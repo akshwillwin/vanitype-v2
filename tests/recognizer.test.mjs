@@ -91,5 +91,26 @@ check('InvalidStateError on start is retried', r3.active === true, `active=${r3.
 FakeRec.prototype.start = origStart;
 r3.stop();
 
+// A correction card mutes the mic; Chrome's result that is live when the mic
+// comes back carries on with what the reader says next. Those words are kept;
+// only what it held before (said during the card) is dropped.
+{
+  const fin = [], live = [];
+  const r4 = new Recognizer({ onFinal: (w) => fin.push(w.join(' ')), onInterim: (w) => live.push(w.join(' ')) });
+  r4.start();
+  const rc = recs[recs.length - 1];
+  rc.emit(['a friendly parrot'], false);
+  r4.mute();
+  rc.emit(['a friendly parrot flew'], false);       // said while the coach talked
+  r4.unmute();
+  rc.emit(['a friendly parrot flew beside the'], false);
+  check('after the card: words said in the live result are kept', live.at(-1) === 'beside the', live.at(-1));
+  rc.emit(['a friendly parrot flew beside the kite'], true);
+  check('after the card: its final keeps only the new words', fin.at(-1) === 'beside the kite', fin.at(-1));
+  rc.emit(['as if it'], false);
+  check('after the card: the next result is whole', live.at(-1) === 'as if it', live.at(-1));
+  r4.stop();
+}
+
 console.log(fails ? `\n${fails} FAILED (recognizer)` : '\nALL RECOGNIZER PASS');
 process.exitCode = fails ? 1 : 0;

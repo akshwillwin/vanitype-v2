@@ -81,10 +81,19 @@ export class Aligner {
   // speaks, then listens only for the card's word, so a reader who carries on
   // is not followed (see skip and feedHint). end: may the gap finish the
   // reading if it swallowed the last words?
-  noteGap(ms, now = Date.now(), { max = GAP_MAX_WORDS, end = true } = {}) {
+  // since: for a card, when it opened; the allowance then keeps growing until
+  // the reader is placed, because Chrome drops the phrase it had going when
+  // the mic comes back, so words read after the card closed can be lost too.
+  noteGap(ms, now = Date.now(), { max = GAP_MAX_WORDS, end = true, since = 0 } = {}) {
     if (this.mode !== 'read' || this.done || !(ms > 0)) return;
     const words = Math.min(max, Math.ceil(ms / GAP_MS_PER_WORD) + 1);
-    this.gap = { words, at: now, ms, end };
+    this.gap = { words, at: now, ms, end, since, max };
+  }
+
+  // a card's allowance: every word that could have been read since it opened
+  growGap(now) {
+    const g = this.gap;
+    if (g?.since) g.words = Math.min(g.max, Math.ceil((now - g.since) / GAP_MS_PER_WORD) + 1);
   }
 
   // Can the pointer jump from the cursor to k because of the gap?
@@ -446,6 +455,7 @@ export class Aligner {
   // ── main entry: committed (final) words ────────────────────────────────
   feed(rawWords, now = Date.now()) {
     const events = [];
+    this.growGap(now);
     let words = rawWords.filter((w) => w && !FILLERS.has(w));
     if (!words.length) return events;
     this.lastHeard = now;
@@ -609,6 +619,7 @@ export class Aligner {
         this.cursor = h.index; this.advance(now);
         this.mode = 'read'; this.hint = null;
         this.stepGap(to, now);
+        this.log.push({ t: now, type: 'moved-on', index: h.index });
         events.push({ type: 'moved-on', index: h.index });
         return words.slice(i);
       }
@@ -647,7 +658,7 @@ export class Aligner {
     this.cursor = i; this.advance(now);
     this.mode = 'read'; this.hint = null;
     // the reader may have read on while the card was open: find them there
-    this.noteGap(now - h.t0, now, { max: CARD_MAX_WORDS, end: !!h.spoke });
+    this.noteGap(now - h.t0, now, { max: CARD_MAX_WORDS, end: !!h.spoke, since: h.t0 });
   }
 
   // Line up words with tokens [j, end) that are already committed, tolerating
@@ -685,6 +696,7 @@ export class Aligner {
     // is over. Keeping it would line the next one up against old words. (PR #1)
     if (!ws.length) { this.utt = null; this.liveErr = null; return out; }
     if (this.mode !== 'read' || this.done) { this.liveErr = null; return out; }
+    this.growGap(now);
     if (!this.utt && this.settlePending(ws, now)) out.committed++;
     if (this.done) return out;
     if (!this.utt) this.utt = { start: this.cursor, end: this.cursor };
@@ -847,6 +859,14 @@ export class Aligner {
     const sentenceBreak = /[.!?।"”]$/.test(prev);
     const wait = sentenceBreak ? stallMs * 1.5 : stallMs;
     if (now - this.lastProgress < wait) return null;
+    // Silent since a card, never found again, and the rest of the passage fits
+    // in the time the card was open (plus the phrase Chrome dropped when the mic
+    // came back): it was read while unheard. Do not march stall cards over it.
+    const g = this.gap;
+    if (g?.since && this.n - c <= Math.min(g.max, Math.ceil((g.at - g.since) / GAP_MS_PER_WORD) + 1 + 4)) {
+      this.stepGap(this.n, now);
+      return { type: 'done' };
+    }
     let idx = c;
     while (idx < this.n - 1 && this.tokens[idx].isStop) idx++; // hint the hard word, not "the"
     for (let j = c; j < idx; j++) { this.mark(j, 'correct'); this.advance(now); }
@@ -865,7 +885,7 @@ export class Aligner {
   trickyWords() {
     const seen = new Map();
     this.log.forEach((e) => {
-      if (e.index == null || e.index >= this.n) return;
+      if (e.index == null || e.index >= this.n || e.type === 'moved-on') return; // the card's own entry says why
       const tok = this.tokens[e.index];
       if (!tok || (tok.isStop && e.type !== 'stumble')) return;
       const prev = seen.get(e.index) || { index: e.index, word: tok.display.replace(/[^\p{L}\p{N}'’]/gu, ''), norm: tok.norm, reasons: new Set(), heard: null };

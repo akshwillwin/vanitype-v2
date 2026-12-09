@@ -5,6 +5,8 @@
 // "reminds", "even" ...) and the reading never finished. The time a card is
 // open now counts as a deaf gap, and reading on is followed from where the
 // reader really is. One real misreading per reading, every English passage.
+// Words read while the coach speaks are never heard; the recogniser keeps what
+// is said after the mic comes back (tests/recognizer.test.mjs, "after the card").
 import { Aligner } from '../src/lib/aligner.js';
 import { tokenize, STOPWORDS, isLatin } from '../src/lib/text.js';
 import { DICT, GLOBAL_ALTS } from '../src/data/dictionary.js';
@@ -20,8 +22,8 @@ function run(p, wrongAt, SKIP) {
   const handle = (evs) => evs.forEach((e) => { if (e.type === 'stumble') { cards.push(`${e.index}:${toks[e.index].norm}(${e.reason})`); mutedUntil = now + MUTE; skipAt = now + SKIP; utt = []; } });
   for (let i = 0; i < said.length; i++) {
     now += 400;
-    if (al.mode === 'hint' && now >= skipAt) { al.skip(now); utt = []; }
-    if (now < mutedUntil) { utt = []; continue; } // heard nothing while the coach talks (mute drops the live result)
+    if (al.mode === 'hint' && now >= skipAt) { al.skip(now); utt = []; mutedUntil = 0; } // skip unmutes at once
+    if (now < mutedUntil) { utt = []; continue; } // heard nothing while the coach talks
     utt.push(said[i]);
     if (al.mode === 'hint') { if (utt.length >= 3 || /[.,;]$/.test(toks[i].display)) { const evs = al.final(utt, now); utt = []; handle(evs); } continue; }
     handle(al.interim(utt, now).events);
@@ -35,7 +37,7 @@ function run(p, wrongAt, SKIP) {
 }
 
 let fails = 0;
-for (const SKIP of [2500, 5000, 60000]) { // tap skip soon, later, or never (read on)
+for (const SKIP of [800, 2500, 5000, 60000]) { // tap skip at once, soon, later, or never (read on)
   let n = 0, cards = 0, chains = 0, unfinished = 0; const bad = [];
   for (const q of PASSAGES.filter((x) => x.lang === 'en')) {
     build(q).forEach((t, j) => {

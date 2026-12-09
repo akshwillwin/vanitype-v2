@@ -106,6 +106,9 @@ function stripRepeat(text, prev) {
   return lf && t.length > lf.length && t.toLowerCase().startsWith(`${lf} `) ? t.slice(lf.length).trim() : t;
 }
 
+const wordsIn = (t) => String(t || '').trim().split(/\s+/).filter(Boolean).length;
+const dropWords = (t, n) => String(t || '').trim().split(/\s+/).filter(Boolean).slice(n).join(' ');
+
 const asAlternatives = (texts) => texts.map((text) => ({ text, words: spokenWords(text) }));
 
 export class Recognizer {
@@ -170,6 +173,8 @@ export class Recognizer {
     };
     this.resultCount = 0;
     this.from = 0;
+    this.tail = null; // the newest result seen: { index, words, final }
+    this.cut = null;  // { index, words }: leading words of a result to drop (said before the mic came back)
     this.live = null;
 
     const emitFinal = (texts) => {
@@ -197,7 +202,9 @@ export class Recognizer {
       lastResultAt = t;
       const res = e.results;
       this.resultCount = res.length;
-      if (this.from > res.length) this.from = 0; // the browser started a fresh result list
+      if (this.from > res.length) { this.from = 0; this.cut = null; } // the browser started a fresh result list
+      const last = res[res.length - 1];
+      this.tail = { index: res.length - 1, words: wordsIn(last?.[0]?.transcript), final: !!last?.isFinal };
       // Our own voice: everything heard so far is dropped, even if it finalises later.
       if (this.muted) { this.from = res.length; this.live = null; return; }
       // Read from the first result not yet handed over, NOT from e.resultIndex:
@@ -205,7 +212,9 @@ export class Recognizer {
       const parts = []; // alternatives of each piece, best first
       let prev = lastFinal, live = false;
       for (let i = this.from; i < res.length; i++) {
-        const alts = altsOf(res[i]);
+        let alts = altsOf(res[i]);
+        // the result that was live when the mic came back: only what was said after
+        if (this.cut?.index === i) alts = alts.map((t) => dropWords(t, this.cut.words));
         const piece = alts.map((t) => stripRepeat(t, prev)).filter(Boolean);
         if (piece.length) parts.push(piece);
         prev = alts[0];
@@ -220,6 +229,7 @@ export class Recognizer {
       }
       // every result is final: hand the whole utterance over at once
       this.from = res.length;
+      this.cut = null;
       this.live = null;
       if (parts.length) lastFinal = prev;
       emitFinal(texts);
@@ -293,7 +303,12 @@ export class Recognizer {
     if (!this.muted) return;
     this.muted = false;
     this._feed(true);
-    this.from = this.resultCount; // a result still live now began while we were talking
+    // A result still live now began while we were talking: its words so far
+    // are dropped, but what the reader says next in it is kept (Chrome may
+    // carry on in that result for a whole phrase).
+    const t = this.tail;
+    if (t && !t.final && t.index === this.resultCount - 1) { this.from = t.index; this.cut = { index: t.index, words: t.words }; }
+    else { this.from = this.resultCount; this.cut = null; }
     if (!this.active && this.want && !this.paused) this._spawn();
   }
 

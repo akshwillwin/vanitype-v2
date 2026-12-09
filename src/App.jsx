@@ -286,6 +286,7 @@ export default function App() {
     setPreview(0);
     setLiveErr(null);
     if (settings.showHeard) setHeard((h) => ({ final: `${h.final} ${words.join(' ')}`.trim().split(' ').slice(-12).join(' '), interim: '' }));
+    if (DEBUG) { const f = (s.debug ??= {}).finals ??= []; f.push(words.join(' ')); if (f.length > 40) f.shift(); }
     H.current.handle(evs);
     force();
     if (DEBUG) sample(s, 'appMs', t0, performance.now());

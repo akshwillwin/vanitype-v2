@@ -58,7 +58,13 @@ export default function DebugHud({ recRef, sessionRef, lang }) {
     ['app per update', `${(median(d.appMs) ?? 0).toFixed(1)} ms`],
     ['errors', [...(r?.errors || []), ...(r?.fallbacks || []).map((f) => `→${f}`)].join(' ') || 'none'],
   ];
-  const copy = () => { try { navigator.clipboard.writeText(JSON.stringify({ ua: navigator.userAgent, device: device(), lang, onDevicePack: localStatusNow(lang), rec: r ?? 'never started', voiceToWords: d.voiceToWords, appMsMedian: median(d.appMs), mic: last.mic ?? 'no cleaned stream' }, null, 1)); } catch { /* ignore */ } };
+  const copy = () => {
+    // every card and red word: which word, why, what was heard, how it ended
+    const al = sessionRef.current?.al;
+    const t0 = al?.log?.[0]?.t || 0;
+    const events = al ? al.log.map((e) => `${((e.t - t0) / 1000).toFixed(1)}s ${e.type}${e.reason ? '/' + e.reason : ''} "${al.tokens[e.index]?.norm ?? ''}"${e.heard ? ' heard "' + e.heard + '"' : ''}`) : [];
+    try { navigator.clipboard.writeText(JSON.stringify({ ua: navigator.userAgent, device: device(), lang, onDevicePack: localStatusNow(lang), rec: r ?? 'never started', events, heardFinals: d.finals, voiceToWords: d.voiceToWords, appMsMedian: median(d.appMs), mic: last.mic ?? 'no cleaned stream' }, null, 1)); } catch { /* ignore */ }
+  };
   return (
     <div className="fixed bottom-3 left-3 z-50 w-[300px] border border-bright bg-ink/95 p-3 font-mono text-[11px] leading-[1.6] text-text shadow-lg" aria-hidden="true">
       <div className="mb-1 flex items-center justify-between"><span className="caps text-[10px]">speech debug</span><button onClick={copy} className="underline">copy</button></div>
