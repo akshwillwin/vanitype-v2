@@ -148,6 +148,8 @@ export default function App() {
   const H = useRef({}); // latest handlers, so long-lived callbacks never go stale
 
   useMicLevel(levelRef, phase === 'reading' && !S.current?.demo && micState !== 'idle');
+  // ?debug: the live reading session, for bug reports and browser tests
+  if (DEBUG) window.__vani = S;
 
   useEffect(() => {
     const v = () => force();
@@ -238,6 +240,8 @@ export default function App() {
           onInterim: (w, _text, alts) => H.current.onInterim(w, alts),
           onState: (st) => setMicState(st === 'idle' ? 'idle' : 'listening'),
           onError: (code) => setMicError(micErrorMessage(code)),
+          // the mic was deaf between sessions (Android: after almost every phrase)
+          onRestart: (gapMs) => { if (S.current === s && !s.ended && !s.hintMuted) s.al.noteGap(gapMs, Date.now()); },
         });
         recRef.current = rec;
         rec.start();

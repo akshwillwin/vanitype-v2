@@ -86,6 +86,15 @@ Keyboard: `space` start · `esc` stop · `tab`+`enter` restart · in a hint: `r`
   the coach speaks, the track is silenced, so the recogniser never hears the coach and never swallows the
   student's reply. Older browsers ignore the track and listen to the raw mic as before. On Android nothing
   changes unless `?mic=track` is added (needs a device test).
+- **Android restarts lose no credit.** Android Chrome ends the recognition session after almost every
+  phrase, and the mic is deaf until the next one starts (~0.3-1.5 s), so the next word or two are never heard.
+  The recogniser measures each deaf gap (audio end → audio start) and the reading engine accepts that many
+  unheard words at that spot instead of marking them skipped or opening a correction. Right after a gap a word
+  must be confirmed by the next one before it places the reader, and the allowance is used up as soon as the
+  reader is placed, so real skips and misreadings later in the phrase are still caught. A gap that swallows the
+  passage's last words still finishes the reading. Short sessions that heard speech restart at once (before, a
+  run of short phrases backed off and could stop listening). `tests/android-restart.test.mjs` (all 8 languages)
+  and `tests/browser/android-restart.mjs` (Pixel 7 emulation) cover it.
 - **Fallbacks, never errors.** Pack missing → online. Phrases refused → without them. Track refused → raw mic.
 - **Measure it on your device.** Open the app with `?debug` for a live overlay with the engine, mic cleanup,
   voice→words latency, update rate, restart gaps and the app's own time per update. "copy" puts it all on the

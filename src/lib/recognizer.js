@@ -112,8 +112,11 @@ export class Recognizer {
   // local: true / false / 'auto' (on-device when its language pack is ready)
   // phrases: [{ phrase, boost }] to bias the on-device engine (cloud refuses them)
   // track: () => MediaStreamTrack | null, the cleaned microphone to listen to
-  constructor({ lang = 'en-IN', continuous = true, maxAlternatives = MAX_ALTERNATIVES, local = 'auto', phrases = null, track = null, onFinal, onInterim, onError, onState } = {}) {
-    Object.assign(this, { lang, continuous, maxAlternatives, onFinal, onInterim, onError, onState });
+  // onRestart(gapMs): a session ended and a new one is hearing again; the mic
+  // was deaf for gapMs (Android does this after almost every phrase), so the
+  // reader should not blame the child for words said in that gap
+  constructor({ lang = 'en-IN', continuous = true, maxAlternatives = MAX_ALTERNATIVES, local = 'auto', phrases = null, track = null, onFinal, onInterim, onError, onState, onRestart } = {}) {
+    Object.assign(this, { lang, continuous, maxAlternatives, onFinal, onInterim, onError, onState, onRestart });
     this.local = local === 'auto' ? localReady(lang) : !!local && localSupported;
     this.phrases = phrasesSupported && phrases?.length ? phrases : null;
     this.track = typeof track === 'function' ? track : null;
@@ -154,7 +157,17 @@ export class Recognizer {
     this.diag.engine = this.local ? 'on-device' : 'cloud';
     let lastFinal = ''; // raw text of the last result handed over (Android de-duplication)
     const startedAt = Date.now();
-    let speechAt = 0, lastResultAt = 0;
+    let speechAt = 0, lastResultAt = 0, heard = false;
+    // deaf from the end of the last session's audio until this one's starts
+    const deafSince = this.audioEndAt || this.endedAt || 0;
+    let gapTold = !deafSince;
+    const hearing = () => {
+      if (gapTold) return;
+      gapTold = true;
+      const gap = Date.now() - deafSince;
+      push(this.diag.gaps, gap);
+      if (!this.muted) this.onRestart?.(gap);
+    };
     this.resultCount = 0;
     this.from = 0;
     this.live = null;
@@ -168,12 +181,16 @@ export class Recognizer {
       this.active = true; this.startRetries = 0;
       const d = this.diag;
       d.sessions++;
-      if (this.endedAt) push(d.gaps, Date.now() - this.endedAt);
+      this.audioEndAt = 0;
       this.onState?.('listening');
     };
-    rec.onspeechstart = () => { speechAt = Date.now(); this.onState?.('speech'); };
+    rec.onaudiostart = hearing;
+    rec.onaudioend = () => { if (this.rec === rec) this.audioEndAt = Date.now(); };
+    rec.onspeechstart = () => { hearing(); heard = true; speechAt = Date.now(); this.onState?.('speech'); };
     rec.onresult = (e) => {
       if (this.rec !== rec || this.paused) return;
+      hearing(); // (a browser that never sent audiostart)
+      heard = true;
       const t = Date.now();
       if (speechAt) { push(this.diag.latency, t - speechAt); speechAt = 0; } // speech heard → first words back
       else if (lastResultAt && t - lastResultAt < 2000) push(this.diag.cadence, t - lastResultAt);
@@ -234,7 +251,9 @@ export class Recognizer {
       // service keeps ending immediately (offline, service busy).
       // a fallback (see onerror) restarts at once and is not a failing service
       if (this.retryNow) { this.retryNow = false; this._spawn(); return; }
-      this.quickEnds = Date.now() - startedAt < 1500 ? this.quickEnds + 1 : 0;
+      // A session that heard speech is working, however short (Android ends
+      // one after every phrase); only empty quick ends mean a failing service.
+      this.quickEnds = Date.now() - startedAt < 1500 && !heard ? this.quickEnds + 1 : 0;
       if (this.quickEnds > 6) { this.want = false; this.onError?.('network'); this.onState?.('idle'); return; }
       if (this.quickEnds <= 1) this._spawn();
       else setTimeout(() => this._spawn(), this.quickEnds * 250);

@@ -12,6 +12,9 @@
 //   preview(words) interim words → how far ahead to light up provisionally
 //   tick(now)      stall / pause detection → event or null
 //   skip()         student chose to move on from the hinted word
+//   noteGap(ms)    the recogniser was deaf for ms (a session restart): the
+//                  words read in that gap were never heard, so they are not
+//                  the student's skip
 //
 // Two layers of matching:
 //   grading  strong / close / lenient: is this word read right? Tricky
@@ -26,6 +29,9 @@ import { FILLERS, FUZZY_THRESHOLD, STOPWORDS, fuzzy, homophone, isLatin, numberT
 export const LOOKAHEAD = 5;  // tokens past the cursor searched for a skip
 export const LOOKBEHIND = 6; // tokens behind the cursor searched for a re-read
 const ALT_MARGIN = 0.5;      // a lower-ranked alternative must fit this much better
+const GAP_MS_PER_WORD = 300; // a fast young reader: words that fit in a deaf gap
+const GAP_MAX_WORDS = 8;
+const GAP_END_MS = 1500;     // gap swallowed the passage's last words, then silence: done
 
 const LEVELS = {
   lenient: { strong: 0.72, dict: 0.8, hint: 0.62, phon: 0.75 },
@@ -60,7 +66,43 @@ export class Aligner {
     this.log = [];
     this.utt = null; // token range committed from the current live utterance
     this.liveErr = null; // a wrong word seen in the live transcript, not yet confirmed
+    this.gap = null; // { words, at }: words that may have been read while the recogniser was deaf
+    this.unheard = 0; // words accepted because they fell into a deaf gap
+    this.inGap = new Array(this.n).fill(false);
   }
+
+  // ── recogniser restart gaps ────────────────────────────────────────────
+  // Android Chrome ends the session after almost every phrase and is deaf
+  // until the next one starts. Only the very next placement may step over
+  // that many words; once the reader is placed again the allowance is gone,
+  // so a real skip later in the phrase is still caught.
+  noteGap(ms, now = Date.now()) {
+    if (this.mode !== 'read' || this.done || !(ms > 0)) return;
+    const words = Math.min(GAP_MAX_WORDS, Math.ceil(ms / GAP_MS_PER_WORD) + 1);
+    this.gap = { words, at: now, ms };
+  }
+
+  // Can the pointer jump from the cursor to k because of the gap?
+  gapCovers(k) { return !!this.gap && k > this.cursor && k - this.cursor <= this.gap.words; }
+
+  // step over the unheard words up to (not including) k: read, not skipped
+  stepGap(k, now) {
+    while (this.cursor < k) { this.mark(this.cursor, 'correct'); this.inGap[this.cursor] = true; this.unheard++; this.advance(now); }
+    this.gap = null;
+  }
+
+  // Just after a gap: does ws[i] really place the reader at the cursor? The
+  // word must fit there AND the next word must follow on (the passage may
+  // repeat the word just after the gap: "…a river is born. The river…").
+  placedHere(ws, i) {
+    const c = this.cursor;
+    if (this.concatMatch(this.tokens[c], ws, i)) return true;
+    if (!this.confirms(c, ws, i)) return false;
+    return i + 1 >= ws.length || c + 1 >= this.n || this.track(this.tokens[c + 1], ws[i + 1]);
+  }
+
+  // how far ahead a skip may be searched for right now
+  get ahead() { return this.gap ? Math.max(LOOKAHEAD, this.gap.words + 1) : LOOKAHEAD; }
 
   get done() { return this.cursor >= this.n; }
 
@@ -250,7 +292,7 @@ export class Aligner {
   jumpAt(ws, i, live = false) {
     const c = this.cursor, w = ws[i], next = ws[i + 1];
     const back = this.rereadOf(c, w); // "into" ≈ "and" ahead never beats a word just read
-    for (let k = c + 1; k <= Math.min(this.n - 1, c + LOOKAHEAD); k++) {
+    for (let k = c + 1; k <= Math.min(this.n - 1, c + this.ahead); k++) {
       const tk = this.tokens[k], tn = this.tokens[k + 1];
       if (back && tk.norm !== w) continue;
       if (this.strong(tk, w)) {
@@ -373,6 +415,7 @@ export class Aligner {
       if (!words.length || this.mode === 'hint') return events;
     }
 
+    const cursor0 = this.cursor;
     this.settlePending(words, now);
     // resolve a mismatch that was left open at the end of the previous batch
     if (this.pending && this.pending.index === this.cursor) {
@@ -407,6 +450,13 @@ export class Aligner {
         w = words[i];
       }
 
+      // just after a deaf gap: a word that only fits in place without the next
+      // word agreeing ("the") must not pull the reader back into the gap
+      if (this.gap && !this.placedHere(words, i)) {
+        const k = this.jumpAt(words, i);
+        if (this.gapCovers(k)) { this.stepGap(k, now); this.mark(k, 'correct', w); this.advance(now); continue; }
+      }
+
       if (this.strong(t, w)) { this.mark(c, 'correct', w); this.advance(now); continue; }
 
       const extra = this.concatMatch(t, words, i);
@@ -419,6 +469,7 @@ export class Aligner {
 
       // jumped ahead (skipped one or more words)? move the pointer
       let jumped = this.jumpAt(words, i);
+      if (this.gapCovers(jumped)) { this.stepGap(jumped, now); this.mark(jumped, 'correct', w); this.advance(now); continue; }
       if (jumped > 0 && this.forgiving && !this.exact(this.tokens[jumped], w)) {
         const step = this.resync(words, i); // misheard in place beats a fuzzy hit ahead
         if (step) {
@@ -486,6 +537,7 @@ export class Aligner {
       if (this.stray >= 2) { this.stumble(c, 'struggling', w, now, events); return events; }
     }
 
+    if (this.cursor !== cursor0) this.gap = null; // placed again: the allowance is used up
     if (this.done) events.push({ type: 'done' });
     return events;
   }
@@ -545,7 +597,9 @@ export class Aligner {
       const t = this.tokens[j];
       // words the student skipped were never said: step over them, so nothing
       // said later is lined up against them
-      if (this.status[j] === 'skipped' && !this.heard[j] && !this.strong(t, ws[i])) { j++; continue; }
+      // the same for words said into a recogniser restart gap: no word of this
+      // utterance was used for them
+      if ((this.status[j] === 'skipped' || this.inGap[j]) && !this.heard[j] && !this.strong(t, ws[i])) { j++; continue; }
       // same tolerance that accepted the word in the first place
       if (this.heard[j] === ws[i] || this.strong(t, ws[i]) || this.close(t, ws[i]) || this.nameOk(t, ws[i])) { i++; j++; continue; }
       const extra = this.concatMatch(t, ws, i);
@@ -575,6 +629,13 @@ export class Aligner {
     let err = null;
     while (i < stable && !this.done) {
       const c = this.cursor, w = ws[i];
+      // Just after a deaf gap the reader is most likely further on: a word
+      // that fits exactly a little ahead beats a lenient (name / accent)
+      // match at the cursor.
+      if (this.gap && !this.placedHere(ws, i)) {
+        const k = this.jumpAt(ws, i, true);
+        if (this.gapCovers(k)) { this.stepGap(k, now); this.mark(k, 'correct', w); this.advance(now); out.committed += k - c + 1; i++; continue; }
+      }
       const ok = this.acceptAt(ws, i);
       if (ok && i + ok.words - 1 < stable) {
         for (let k = 0; k < ok.tokens; k++) { this.mark(this.cursor, 'correct', ok.heard); this.advance(now); }
@@ -584,6 +645,7 @@ export class Aligner {
       // A fuzzy hit ahead is weaker evidence than "misheard in place", so when
       // forgiving, that is tried first (it stops runs of false red words).
       let k = this.jumpAt(ws, i, true);
+      if (this.gapCovers(k)) { const from = this.cursor; this.stepGap(k, now); this.mark(k, 'correct', w); this.advance(now); out.committed += k - from + 1; i++; continue; }
       if (k > c && this.forgiving && !this.exact(this.tokens[k], w)) {
         const step = this.resync(ws, i);
         if (step) {
@@ -625,11 +687,12 @@ export class Aligner {
     }
     // Lower latency: the newest word is committed straight away when it is an
     // exact match (walk() copes if the recogniser later revises it).
-    if (!err && i === stable && !this.done && this.exact(this.tokens[this.cursor], ws[i])) {
+    // Not just after a deaf gap: then one word cannot tell where the reader is.
+    if (!err && i === stable && !this.done && !this.gap && this.exact(this.tokens[this.cursor], ws[i])) {
       this.mark(this.cursor, 'correct', ws[i]); this.advance(now); out.committed++; i++;
     }
     this.utt.end = this.cursor;
-    if (out.committed) this.pending = null;
+    if (out.committed) { this.pending = null; this.gap = null; }
     if (err) {
       const newer = ws.length - 1 - i;
       const same = this.liveErr && this.liveErr.index === err.index;
@@ -684,6 +747,13 @@ export class Aligner {
   tick(now = Date.now(), { stallMs = 6500, interimActive = false } = {}) {
     if (this.mode !== 'read' || this.done) return null;
     const events = [];
+    // the deaf gap swallowed the passage's last words and then the reader
+    // stopped: they were read, so the reading is done
+    // (only as many words as truly fit in the measured gap, no extra slack)
+    if (this.gap && !interimActive && !this.liveErr && now - this.gap.at >= GAP_END_MS && this.n - this.cursor <= Math.max(1, Math.floor(this.gap.ms / GAP_MS_PER_WORD))) {
+      this.stepGap(this.n, now);
+      return { type: 'done' };
+    }
     if (this.liveErr && !this.liveErr.soft && now - this.liveErr.since >= 700) {
       const e = this.liveErr;
       this.stumble(e.index, this.attempt(this.tokens[e.index], e.heard) ? 'mispronounced' : 'struggling', e.heard, now, events);

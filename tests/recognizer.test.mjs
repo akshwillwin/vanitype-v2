@@ -52,17 +52,21 @@ rec0.endByItself();
 check('unfinalised live words flushed as final on end', finals.length === before + 1 && finals[before].words.join(' ') === 'every morning', JSON.stringify(finals.slice(before)));
 check('restarted immediately inside onend (no gap)', recs.length === 2 && recs[1].alive === true, recs.length);
 
-// that end came quickly (this test is fast); a second quick end backs off instead of spinning
+// That session was short but heard speech: a working session (Android ends one
+// after every phrase), so it restarted at once above. Sessions that end
+// quickly having heard NOTHING mean a failing service: the second backs off.
 recs[1].endByItself();
-check('repeated quick ends back off instead of spinning', recs.length === 2);
+check('an empty quick end restarts once at once', recs.length === 3 && recs[2].alive, recs.length);
+recs[2].endByItself();
+check('repeated empty quick ends back off instead of spinning', recs.length === 3);
 await new Promise((res) => setTimeout(res, 700));
-check('...and then restart', recs.length === 3 && recs[2].alive, recs.length);
+check('...and then restart', recs.length === 4 && recs[3].alive, recs.length);
 
 // stopping ourselves never flushes stray live words
-recs[2].emit(['some stray words'], false);
+recs[3].emit(['some stray words'], false);
 const n = finals.length;
 r.stop();
-check('stop() does not flush or restart', finals.length === n && recs.length === 3);
+check('stop() does not flush or restart', finals.length === n && recs.length === 4);
 
 // muted (the app is speaking): live words are not flushed on end
 const r2 = new Recognizer({ onFinal: (w) => finals.push({ words: w }), onInterim: () => {} });
