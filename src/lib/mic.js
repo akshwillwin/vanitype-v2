@@ -8,12 +8,18 @@
 //
 // Android: a second capture next to the recogniser's can block recognition, so
 // no stream is opened there unless ?mic=track asks for it (to test a device
-// whose Chrome takes a track). Everything fails quietly: no stream means the
+// whose Chrome takes a track). iPhone / iPad: one audio session is shared by
+// every capture and playback, and a getUserMedia stream there degrades what
+// Apple's recogniser hears; it cannot take the cleaned track either, so the
+// stream would only feed the level meter. None is opened. Everything fails quietly: no stream means the
 // recogniser uses the microphone directly, as before.
 import { SpeechRec } from './recognizer.js';
 
 const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
 export const ANDROID = /Android/i.test(ua);
+// iPhone / iPad, whatever the browser (all use WebKit and Apple's recogniser);
+// an iPad asking for desktop pages says "Macintosh" but has a touch screen
+export const IOS = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
 // start(track) shipped in Chrome alongside processLocally; older browsers would
 // ignore the track, which is harmless but leaves the noise filter unused.
 export const TRACK_INPUT = !!SpeechRec && 'processLocally' in SpeechRec.prototype;
@@ -21,7 +27,7 @@ const override = (() => { try { return new URLSearchParams(location.search).get(
 
 // open a stream at all? (desktop: yes, for the meter even on older browsers)
 export const wantMic = () => typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
-  && override !== 'off' && (!ANDROID || override === 'track');
+  && override !== 'off' && ((!ANDROID && !IOS) || override === 'track');
 // hand its track to the recogniser?
 export const wantTrackInput = () => wantMic() && (TRACK_INPUT || override === 'track');
 

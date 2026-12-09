@@ -32,6 +32,7 @@ const ALT_MARGIN = 0.5;      // a lower-ranked alternative must fit this much be
 const GAP_MS_PER_WORD = 300; // a fast young reader: words that fit in a deaf gap
 const GAP_MAX_WORDS = 8;
 const GAP_END_MS = 1500;     // gap swallowed the passage's last words, then silence: done
+const START_WORDS = 2;      // words at the very start that may be read before the recogniser hears
 const CARD_MAX_WORDS = 16;   // words a reader may read on, unheard, while a card is open
 
 const LEVELS = {
@@ -313,6 +314,9 @@ export class Aligner {
   skipQuietly(j) {
     const t = this.tokens[j];
     if (t.isStop || t.isName) return true;
+    // the very first words, before anything was heard: recognisers wake late
+    // (Apple's took 1.5 s), so they were most likely read, not skipped
+    if (!this.started && j < START_WORDS && !t.isDict) return true;
     return this.forgiving && !t.isDict && this.pending?.index === j && this.heardLike(t, this.pending.heard);
   }
 

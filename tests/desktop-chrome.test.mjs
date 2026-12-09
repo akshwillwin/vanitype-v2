@@ -8,6 +8,7 @@
 //   - after skipping a card, another try at its word ("this possible" for
 //     "dispersal") is not a wrong reading of the next word
 //   - after a card, words lost and one misheard ("plants go away")
+//   - the first word read before the recogniser woke (iPhone) is not a skip
 // Replay heard phrases through the REAL Recognizer + Aligner like desktop
 // Chrome: each phrase grows word by word as a live result, then finalises.
 class MockRec { static last = null; constructor() { MockRec.last = this; } start() { this.onstart?.(); } abort() { this.onend?.(); } stop() { this.onend?.(); } }
@@ -64,6 +65,12 @@ check('another try at a skipped card word: no new card', cards(r).length === 1 &
 
 r = replay('c5-seeds', [...P, 'phrase:' + L, 'phrase:birds eat juicy fruits and drop the seeds in new places', 'phrase:this spreading of sweets is called as possible', 'wait:2400', 'skip', 'phrase:plants go away from there parents', 'phrase:where they get enough sunlight water and space', 'wait:8000']);
 check('after a card: words lost, then one misheard: no new card', cards(r).length === 1 && r.done, cards(r).join(' ') + ' ' + r.marks.join(' '));
+
+// iPhone (Apple's recogniser) woke 1.5 s late and never heard "Every"
+r = replay('c9-cell', ['phrase:living organism from a tiny amoeba to a giant banyan tree is made of cells']);
+check('first word read before the recogniser woke: not marked skipped', r.marks.every((m) => !m.startsWith('every=')), r.marks.slice(0, 3).join(' '));
+r = replay('c9-cell', ['phrase:every living organism from a', 'phrase:amoeba to a giant banyan tree is made of cells']);
+check('a real skip later on is still marked', r.marks.some((m) => m === 'tiny=skipped'), r.marks.slice(0, 3).join(' '));
 
 console.log(fails ? `\n${fails} FAILED (desktop chrome)` : '\nALL DESKTOP CHROME PASS');
 process.exit(fails ? 1 : 0);

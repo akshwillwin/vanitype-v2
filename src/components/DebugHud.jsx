@@ -1,6 +1,6 @@
 import { useEffect, useReducer } from 'react';
 import { localStatusNow } from '../lib/recognizer.js';
-import { micTrack, ANDROID, TRACK_INPUT, wantMic, wantTrackInput } from '../lib/mic.js';
+import { micTrack, ANDROID, IOS, TRACK_INPUT, wantMic, wantTrackInput } from '../lib/mic.js';
 
 // Open the app with ?debug to see where the time goes on THIS device:
 //   voice → words   the student starts speaking (mic level) → first words back
@@ -32,7 +32,7 @@ function device() {
     mobile: n.userAgentData?.mobile ?? null,
     platform: n.userAgentData?.platform ?? null,
     screen: `${screen.width}x${screen.height}@${devicePixelRatio}`,
-    androidDetected: ANDROID, trackInputSupported: TRACK_INPUT, micStream: wantMic(), trackToRecognizer: wantTrackInput(),
+    androidDetected: ANDROID, iosDetected: IOS, trackInputSupported: TRACK_INPUT, micStream: wantMic(), trackToRecognizer: wantTrackInput(),
   };
 }
 
