@@ -68,6 +68,8 @@ export class Aligner {
     this.utt = null; // token range committed from the current live utterance
     this.liveErr = null; // a wrong word seen in the live transcript, not yet confirmed
     this.gap = null; // { words, at }: words that may have been read while the recogniser was deaf
+    this.carry = null; // token where the last final stopped short of words already lit (see uttStart)
+    this.lastCard = null; // the word of the last card closed without being read (see rereadAt)
     this.unheard = 0; // words accepted because they fell into a deaf gap
     this.inGap = new Array(this.n).fill(false);
   }
@@ -240,7 +242,9 @@ export class Aligner {
   // "a") matches almost anywhere, so it needs the next word to agree as well.
   confirms(j, ws, i) {
     const t = this.tokens[j];
-    if (!t || !ws[i] || !this.strong(t, ws[i])) return false;
+    if (!t || !ws[i]) return false;
+    if (!t.isStop && this.concatMatch(t, ws, i)) return true; // "can not" for "cannot"
+    if (!this.strong(t, ws[i])) return false;
     if (!t.isStop && len(ws[i]) >= 3) return true;
     return i + 1 < ws.length && j + 1 < this.n && this.strong(this.tokens[j + 1], ws[i + 1]);
   }
@@ -348,6 +352,9 @@ export class Aligner {
         if (!live && len(w) >= 4) return k;
         if (!tn) { if (len(w) >= 4) return k; continue; }
         if (next && this.track(tn, next)) return k;
+        // after a deaf gap one misheard word may follow ("plants go away" for
+        // "plants grow away"): the word after it agreeing is enough
+        if (this.gap && len(w) >= 4 && ws[i + 2] && this.tokens[k + 2] && this.strong(this.tokens[k + 2], ws[i + 2])) return k;
       } else if (tn && next && this.track(tk, w) && this.strong(tn, next)) {
         return k;
       }
@@ -362,6 +369,17 @@ export class Aligner {
   // `limit` are only used to confirm, never consumed.
   rereadAt(ws, i, limit = ws.length) {
     const c = this.cursor, w = ws[i];
+    // another try at the word of a card just closed ("this possible" for
+    // "dispersal", said after tapping skip): it is not a wrong next word
+    const lc = this.lastCard;
+    if (lc != null && c > lc && c - lc <= 3) {
+      const tok = this.tokens[lc];
+      for (const n of [2, 1]) {
+        if (i + n > limit) continue;
+        const part = ws.slice(i, i + n);
+        if (part.includes(this.heard[lc]) || this.lenient(tok, part.join('')) || this.attempt(tok, part.join(''))) return n;
+      }
+    }
     let from = -1;
     for (let b = c - 1; b >= Math.max(0, c - LOOKBEHIND); b--) {
       if (!this.strong(this.tokens[b], w)) continue;
@@ -620,6 +638,7 @@ export class Aligner {
         this.mode = 'read'; this.hint = null;
         this.stepGap(to, now);
         this.log.push({ t: now, type: 'moved-on', index: h.index });
+        this.lastCard = h.index;
         events.push({ type: 'moved-on', index: h.index });
         return words.slice(i);
       }
@@ -657,6 +676,7 @@ export class Aligner {
     this.log.push({ t: now, type: 'missed', index: i });
     this.cursor = i; this.advance(now);
     this.mode = 'read'; this.hint = null;
+    this.lastCard = i;
     // the reader may have read on while the card was open: find them there
     this.noteGap(now - h.t0, now, { max: CARD_MAX_WORDS, end: !!h.spoke, since: h.t0 });
   }
@@ -699,7 +719,7 @@ export class Aligner {
     this.growGap(now);
     if (!this.utt && this.settlePending(ws, now)) out.committed++;
     if (this.done) return out;
-    if (!this.utt) this.utt = { start: this.cursor, end: this.cursor };
+    if (!this.utt) this.utt = { start: this.uttStart(ws), end: this.cursor };
     if (this.utt.end !== this.cursor) this.utt.end = this.cursor;
     let { i } = this.walk(ws, 0, this.utt.start, this.utt.end);
     const stable = ws.length - 1; // the newest word may still change
@@ -793,15 +813,38 @@ export class Aligner {
   final(rawWords, now = Date.now(), alternatives = null) {
     if (alternatives?.length > 1) rawWords = this.choose(alternatives);
     const ws = rawWords.filter((w) => w && !FILLERS.has(w));
-    let rest = ws;
-    if (this.utt && this.mode === 'read') rest = ws.slice(this.walk(ws, 0, this.utt.start, this.utt.end).i);
+    let rest = ws, carry = null;
+    if (this.mode === 'read') {
+      const start = this.utt ? this.utt.start : this.uttStart(ws);
+      const end = this.utt ? this.utt.end : this.cursor;
+      if (start < end) {
+        const w = this.walk(ws, 0, start, end);
+        rest = ws.slice(w.i);
+        if (this.utt && w.i >= ws.length && w.j < end) carry = w.j;
+      }
+    }
     this.utt = null;
+    this.carry = carry;
     this.liveErr = null;
     if (!rest.length) {
       this.lastHeard = now;
       return this.done ? [{ type: 'done' }] : [];
     }
     return this.feed(rest, now);
+  }
+
+  // Where does a new utterance begin? At the cursor, unless the last final
+  // covered fewer words than the live text had already lit: desktop Chrome
+  // then re-sends the rest at the start of its next result ("…our clothes" |
+  // "birds eat juicy fruits and drop…"), and those words must line up with the
+  // tokens they were lit on, not with the words after them.
+  uttStart(ws) {
+    const k = this.carry;
+    this.carry = null;
+    if (k == null || k >= this.cursor) return this.cursor;
+    // the same first word as was heard there, a word that fits, or (it was
+    // misheard) the next one fits
+    return this.heard[k] === ws[0] || this.confirms(k, ws, 0) || this.confirms(k + 1, ws, 1) ? k : this.cursor;
   }
 
   // interim words: how many tokens past the cursor can be lit provisionally
