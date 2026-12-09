@@ -321,7 +321,7 @@ export class Recognizer {
   // median timings in ms, for the ?debug overlay
   summary() {
     const d = this.diag;
-    return { engine: d.engine, input: d.input, sessions: d.sessions, restartGapMs: median(d.gaps), speechToWordsMs: median(d.latency), resultEveryMs: median(d.cadence), errors: d.errors.slice(-3), fallbacks: d.fallbacks.slice(-3) };
+    return { engine: d.engine, input: d.input, sessions: d.sessions, restartGapMs: median(d.gaps), speechToWordsMs: median(d.latency), resultEveryMs: median(d.cadence), errors: d.errors.slice(-3), fallbacks: d.fallbacks.slice(-3), gaps: d.gaps.slice(-20), allErrors: d.errors.slice(), allFallbacks: d.fallbacks.slice() };
   }
 
   stop() {

@@ -1,6 +1,6 @@
 import { useEffect, useReducer } from 'react';
 import { localStatusNow } from '../lib/recognizer.js';
-import { micTrack } from '../lib/mic.js';
+import { micTrack, ANDROID, TRACK_INPUT, wantMic, wantTrackInput } from '../lib/mic.js';
 
 // Open the app with ?debug to see where the time goes on THIS device:
 //   voice → words   the student starts speaking (mic level) → first words back
@@ -21,17 +21,36 @@ export function sample(s, key, from, to) {
   if (list.length > 60) list.shift();
 }
 
+// The recogniser and the mic are let go the moment a reading ends, so keep the
+// last figures seen: "copy" after the reading still reports what happened.
+const last = { rec: null, mic: null };
+
+function device() {
+  const n = navigator;
+  return {
+    touchPoints: n.maxTouchPoints ?? null,
+    mobile: n.userAgentData?.mobile ?? null,
+    platform: n.userAgentData?.platform ?? null,
+    screen: `${screen.width}x${screen.height}@${devicePixelRatio}`,
+    androidDetected: ANDROID, trackInputSupported: TRACK_INPUT, micStream: wantMic(), trackToRecognizer: wantTrackInput(),
+  };
+}
+
 export default function DebugHud({ recRef, sessionRef, lang }) {
   const [, tick] = useReducer((x) => x + 1, 0);
   useEffect(() => { const id = setInterval(tick, 500); return () => clearInterval(id); }, []);
-  const r = recRef.current?.summary?.();
+  const live = recRef.current?.summary?.();
+  if (live) last.rec = live;
+  const r = live || last.rec;
   const d = sessionRef.current?.debug || {};
-  const t = micTrack()?.getSettings?.() || {};
+  const lt = micTrack()?.getSettings?.();
+  if (lt) last.mic = { noiseSuppression: lt.noiseSuppression, echoCancellation: lt.echoCancellation, autoGainControl: lt.autoGainControl, sampleRate: lt.sampleRate };
+  const t = lt || last.mic || {};
   const ms = (v) => (v == null ? '–' : `${Math.round(v)} ms`);
   const rows = [
-    ['engine', r ? `${r.engine} · ${r.input}` : 'not listening'],
+    ['engine', r ? `${r.engine} · ${r.input}${live ? '' : ' (last)'}` : 'not listening'],
     ['on-device pack', `${lang}: ${localStatusNow(lang)}`],
-    ['mic cleanup', micTrack() ? `noise ${t.noiseSuppression ? 'on' : 'off'} · echo ${t.echoCancellation ? 'on' : 'off'} · gain ${t.autoGainControl ? 'on' : 'off'}` : 'raw microphone'],
+    ['mic cleanup', lt || last.mic ? `noise ${t.noiseSuppression ? 'on' : 'off'} · echo ${t.echoCancellation ? 'on' : 'off'} · gain ${t.autoGainControl ? 'on' : 'off'}` : 'raw microphone'],
     ['voice → words', `${ms(median(d.voiceToWords))} (n=${d.voiceToWords?.length || 0})`],
     ['speech → words', ms(r?.speechToWordsMs)],
     ['result every', ms(r?.resultEveryMs)],
@@ -39,7 +58,7 @@ export default function DebugHud({ recRef, sessionRef, lang }) {
     ['app per update', `${(median(d.appMs) ?? 0).toFixed(1)} ms`],
     ['errors', [...(r?.errors || []), ...(r?.fallbacks || []).map((f) => `→${f}`)].join(' ') || 'none'],
   ];
-  const copy = () => { try { navigator.clipboard.writeText(JSON.stringify({ ua: navigator.userAgent, lang, rec: r, voiceToWords: d.voiceToWords, appMs: d.appMs, mic: t }, null, 1)); } catch { /* ignore */ } };
+  const copy = () => { try { navigator.clipboard.writeText(JSON.stringify({ ua: navigator.userAgent, device: device(), lang, onDevicePack: localStatusNow(lang), rec: r ?? 'never started', voiceToWords: d.voiceToWords, appMsMedian: median(d.appMs), mic: last.mic ?? 'no cleaned stream' }, null, 1)); } catch { /* ignore */ } };
   return (
     <div className="fixed bottom-3 left-3 z-50 w-[300px] border border-bright bg-ink/95 p-3 font-mono text-[11px] leading-[1.6] text-text shadow-lg" aria-hidden="true">
       <div className="mb-1 flex items-center justify-between"><span className="caps text-[10px]">speech debug</span><button onClick={copy} className="underline">copy</button></div>
