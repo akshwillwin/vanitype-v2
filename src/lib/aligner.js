@@ -32,6 +32,7 @@ const ALT_MARGIN = 0.5;      // a lower-ranked alternative must fit this much be
 const GAP_MS_PER_WORD = 300; // a fast young reader: words that fit in a deaf gap
 const GAP_MAX_WORDS = 8;
 const GAP_END_MS = 1500;     // gap swallowed the passage's last words, then silence: done
+const CARD_MAX_WORDS = 16;   // words a reader may read on, unheard, while a card is open
 
 const LEVELS = {
   lenient: { strong: 0.72, dict: 0.8, hint: 0.62, phon: 0.75 },
@@ -76,10 +77,14 @@ export class Aligner {
   // until the next one starts. Only the very next placement may step over
   // that many words; once the reader is placed again the allowance is gone,
   // so a real skip later in the phrase is still caught.
-  noteGap(ms, now = Date.now()) {
+  // A correction card is a deaf gap too: the mic is muted while the coach
+  // speaks, then listens only for the card's word, so a reader who carries on
+  // is not followed (see skip and feedHint). end: may the gap finish the
+  // reading if it swallowed the last words?
+  noteGap(ms, now = Date.now(), { max = GAP_MAX_WORDS, end = true } = {}) {
     if (this.mode !== 'read' || this.done || !(ms > 0)) return;
-    const words = Math.min(GAP_MAX_WORDS, Math.ceil(ms / GAP_MS_PER_WORD) + 1);
-    this.gap = { words, at: now, ms };
+    const words = Math.min(max, Math.ceil(ms / GAP_MS_PER_WORD) + 1);
+    this.gap = { words, at: now, ms, end };
   }
 
   // Can the pointer jump from the cursor to k because of the gap?
@@ -596,16 +601,19 @@ export class Aligner {
         if (this.done) events.push({ type: 'done' });
         return words.slice(i + extra + 1);
       }
-      // student ignored the card and kept reading
-      const t1 = this.tokens[h.index + 1], t2 = this.tokens[h.index + 2];
-      if (t1 && this.strong(t1, w) && (!t2 || (i + 1 < words.length && this.strong(t2, words[i + 1])))) {
+      // student ignored the card and kept reading, maybe well past it: the
+      // words read while the mic was muted for the coach were never heard
+      const to = this.readOnAt(words, i, now);
+      if (to > h.index) {
         this.mark(h.index, 'skipped', h.heard);
         this.cursor = h.index; this.advance(now);
         this.mode = 'read'; this.hint = null;
+        this.stepGap(to, now);
         events.push({ type: 'moved-on', index: h.index });
         return words.slice(i);
       }
       failed = true;
+      h.spoke = true;
       h.lastHeard = w;
     }
     if (failed) {
@@ -615,14 +623,31 @@ export class Aligner {
     return [];
   }
 
+  // Where has the reader got to, past the card's word? Two words in a row
+  // must fit (only the next word, at the very end of the passage). Searched as
+  // far as could be read since the card opened.
+  readOnAt(ws, i, now) {
+    const h = this.hint, w = ws[i];
+    const reach = Math.min(CARD_MAX_WORDS, Math.ceil((now - h.t0) / GAP_MS_PER_WORD) + 1);
+    for (let j = h.index + 1; j <= Math.min(this.n - 1, h.index + Math.max(1, reach)); j++) {
+      if (!this.strong(this.tokens[j], w)) continue;
+      const t2 = this.tokens[j + 1];
+      if (!t2) return j;
+      if (i + 1 < ws.length && this.strong(t2, ws[i + 1])) return j;
+    }
+    return -1;
+  }
+
   skip(now = Date.now()) {
     if (this.mode !== 'hint') return;
     this.utt = null;
-    const i = this.hint.index;
+    const h = this.hint, i = h.index;
     this.mark(i, 'missed');
     this.log.push({ t: now, type: 'missed', index: i });
     this.cursor = i; this.advance(now);
     this.mode = 'read'; this.hint = null;
+    // the reader may have read on while the card was open: find them there
+    this.noteGap(now - h.t0, now, { max: CARD_MAX_WORDS, end: !!h.spoke });
   }
 
   // Line up words with tokens [j, end) that are already committed, tolerating
@@ -790,7 +815,7 @@ export class Aligner {
     // the deaf gap swallowed the passage's last words and then the reader
     // stopped: they were read, so the reading is done
     // (only as many words as truly fit in the measured gap, no extra slack)
-    if (this.gap && !interimActive && !this.liveErr && now - this.gap.at >= GAP_END_MS && this.n - this.cursor <= Math.max(1, Math.floor(this.gap.ms / GAP_MS_PER_WORD))) {
+    if (this.gap?.end && !interimActive && !this.liveErr && now - this.gap.at >= GAP_END_MS && this.n - this.cursor <= Math.max(1, Math.floor(this.gap.ms / GAP_MS_PER_WORD))) {
       this.stepGap(this.n, now);
       return { type: 'done' };
     }

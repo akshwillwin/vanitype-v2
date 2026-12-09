@@ -116,6 +116,9 @@ Keyboard: `space` start · `esc` stop · `tab`+`enter` restart · in a hint: `r`
   "heavy") is taken as the browser mishearing it. A clearly different word ("banana" for "water") is a
   misreading: it turns **red** and is listed in the report, but no card stops the reader. Set strictness to
   *strict* in Settings to have every wrong word open the card.
+- Reading on through a correction card is followed: the mic is muted while the coach speaks, so words
+  read then are never heard. The card closes when the reader is heard further on, and after "skip" the
+  pointer finds the reader up to 16 words ahead, instead of opening card after card on the words in between.
 - The microphone session stays open through corrections (the app mutes itself while it speaks), so
   Chrome does not ask for permission again. **Open it from an https address or localhost** (e.g. via Docker). Opened
   straight from a file, Chrome cannot remember mic permission and may still ask.
