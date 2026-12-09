@@ -246,17 +246,47 @@ export class Aligner {
     return null;
   }
 
-  // Step over what resync found. Ordinary words are accepted as misheard; a
-  // tricky word in the way is never waved through: it opens the correction.
-  // Returns the index of a tricky word that needs a hint, or -1.
+  // Step over what resync found. An ordinary word that sounds like what was
+  // heard is accepted as misheard; a clearly different word ("banana" for
+  // "water") is a misreading, marked red and kept for the report, but without
+  // a card that stops the reader. A tricky word in the way is never waved
+  // through: it opens the correction. Returns its index, or -1.
   stepOver(ws, i, step, now) {
+    const heard = ws.slice(i, i + step.words);
+    // one word heard as two, or two as one: judge them joined up
+    const joined = step.tokens > 0 && step.words !== step.tokens
+      && this.heardLike({ norm: this.tokens.slice(this.cursor, this.cursor + step.tokens).map((t) => t.norm).join('') }, heard.join(''));
     for (let k = 0; k < step.tokens; k++) {
       const j = this.cursor;
       if (this.tokens[j].isDict) return j;
-      this.mark(j, 'correct', ws[i + Math.min(k, step.words - 1)]);
+      const h = heard[Math.min(k, step.words - 1)];
+      const like = step.words === step.tokens ? this.heardLike(this.tokens[j], h) : heard.some((x) => this.heardLike(this.tokens[j], x));
+      if (joined || like) this.mark(j, 'correct', h);
+      else this.misread(j, h, now);
       this.advance(now);
     }
     return -1;
+  }
+
+  // Could the recogniser have turned this word into w? Stop words and names
+  // always could; other words need w to sound something like them.
+  heardLike(tok, w) {
+    if (!w || tok.isStop || tok.isName) return true;
+    if (this.strong(tok, w) || this.close(tok, w)) return true;
+    const t = tok.norm;
+    if (!isLatin(t)) return this.attempt(tok, w);
+    // sound keys fold every vowel together ("banana" ≈ "human" there), so a
+    // borderline sound match must also start with the same sound ("hairy" for
+    // "heavy" is a mishearing; "banana" for "contain" is not)
+    const pt = phoneticKey(t), pw = phoneticKey(w), ps = similarity(pt, pw);
+    if (similarity(t, w) >= 0.45 || ps >= 0.7 || (ps >= 0.6 && pt[0] === pw[0])) return true;
+    return t.length >= 6 && w.length >= 3 && t.startsWith(w.slice(0, 3));
+  }
+
+  // an ordinary word read as a different word: red, in the report, no card
+  misread(j, heard, now) {
+    this.mark(j, 'skipped', heard);
+    this.log.push({ t: now, type: 'unclear', index: j, heard });
   }
 
   // Stepping past token j without hearing it: stop words and names always pass;
@@ -265,7 +295,7 @@ export class Aligner {
   skipQuietly(j) {
     const t = this.tokens[j];
     if (t.isStop || t.isName) return true;
-    return this.forgiving && !t.isDict && this.pending?.index === j;
+    return this.forgiving && !t.isDict && this.pending?.index === j && this.heardLike(t, this.pending.heard);
   }
 
   // An ordinary word was left waiting at the end of the last batch. If the new
@@ -277,7 +307,12 @@ export class Aligner {
       for (let a = 0; a <= 1; a++) {
         if (!this.confirms(p.index + b, ws, a)) continue;
         if (this.tokens.slice(p.index + 1, p.index + b).some((t) => t.isDict)) return false;
-        for (let k = 0; k < b; k++) { const j = this.cursor; this.mark(j, 'correct', k === 0 ? p.heard : null); this.advance(now); }
+        for (let k = 0; k < b; k++) {
+          const j = this.cursor;
+          if (k === 0 && !this.heardLike(this.tokens[j], p.heard)) this.misread(j, p.heard, now);
+          else this.mark(j, 'correct', k === 0 ? p.heard : null);
+          this.advance(now);
+        }
         this.pending = null;
         return true;
       }
@@ -600,10 +635,15 @@ export class Aligner {
       // the same for words said into a recogniser restart gap: no word of this
       // utterance was used for them
       if ((this.status[j] === 'skipped' || this.inGap[j]) && !this.heard[j] && !this.strong(t, ws[i])) { j++; continue; }
+      // one word accepted for two tokens ("ownatural" for "own natural")
+      if (j + 1 < end && this.heard[j] === ws[i] && this.heard[j + 1] === ws[i] && this.strong({ ...t, norm: t.norm + this.tokens[j + 1].norm }, ws[i])) { i++; j += 2; continue; }
       // same tolerance that accepted the word in the first place
       if (this.heard[j] === ws[i] || this.strong(t, ws[i]) || this.close(t, ws[i]) || this.nameOk(t, ws[i])) { i++; j++; continue; }
       const extra = this.concatMatch(t, ws, i);
       if (extra) { i += extra + 1; j++; continue; }
+      // two words heard as one ("ownatural"), as acceptAt took them
+      const t1 = this.tokens[j + 1];
+      if (j + 1 < end && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, ws[i])) { i++; j += 2; continue; }
       if (this.rereadOf(j, ws[i])) { i++; continue; } // a word re-read: consumes no token
       if (t.isStop) { j++; continue; }
       if (j + 1 < end && this.strong(this.tokens[j + 1], ws[i])) { j++; continue; }
@@ -767,7 +807,9 @@ export class Aligner {
       const tok = this.tokens[p.index];
       const cutOff = p.heard && len(p.heard) >= 2 && len(p.heard) < len(tok.norm) * 0.75 && tok.norm.startsWith(p.heard);
       if (this.forgiving && !tok.isDict && !cutOff && p.index === this.cursor) {
-        this.pending = null; this.mark(p.index, 'correct', p.heard); this.advance(now);
+        this.pending = null;
+        if (this.heardLike(tok, p.heard)) this.mark(p.index, 'correct', p.heard); else this.misread(p.index, p.heard, now);
+        this.advance(now);
         if (this.done) return { type: 'done' };
         return null;
       }

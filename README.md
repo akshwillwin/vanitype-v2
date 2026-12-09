@@ -112,6 +112,10 @@ Keyboard: `space` start · `esc` stop · `tab`+`enter` restart · in a hint: `r`
   right or wrong keeps the stricter graded rules, so "glue" never passes for "glucose".
 - Names of people and places are never marked wrong for accent. Ordinary words get an accent tier
   ("cold" for "called"). Strict matching is kept only for the tricky vocabulary words being taught.
+- An ordinary word that comes back as something that sounds like it ("plans" for "plants", "hairy" for
+  "heavy") is taken as the browser mishearing it. A clearly different word ("banana" for "water") is a
+  misreading: it turns **red** and is listed in the report, but no card stops the reader. Set strictness to
+  *strict* in Settings to have every wrong word open the card.
 - The microphone session stays open through corrections (the app mutes itself while it speaks), so
   Chrome does not ask for permission again. **Open it from an https address or localhost** (e.g. via Docker). Opened
   straight from a file, Chrome cannot remember mic permission and may still ask.

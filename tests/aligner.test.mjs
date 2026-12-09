@@ -245,6 +245,27 @@ console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
   const ev4 = b.final(spokenWords('photo cynthia'), Date.now(), [spokenWords('photo cynthia'), spokenWords('photosynthesis')]);
   check('alternatives: hint recovered from second alternative', ev4.some((e) => e.type === 'recovered'), JSON.stringify(ev4));
 
+  // misreadings of ordinary words (standard strictness): a different word is
+  // marked wrong (no card); a sound-alike passes as misheard
+  const live = (al, s) => { const ws = spokenWords(s); let t = Date.now(); let evs = []; for (let k = 1; k <= ws.length; k++) evs = evs.concat(al.interim(ws.slice(0, k), t += 300).events); return evs.concat(al.final(ws, t + 300)); };
+  b = new Aligner(mk(P7));
+  let ev5 = live(b, 'green plants are the only living banana that can make their own food');
+  check('ordinary misread: different word marked wrong, no card', b.status[6] === 'skipped' && b.mode === 'read' && !ev5.some((e) => e.type === 'stumble'), b.status.slice(4, 9).join(','));
+  check('ordinary misread: listed for the report', b.trickyWords().some((w) => w.norm === 'things'), JSON.stringify(b.trickyWords()));
+  b = new Aligner(mk(P7));
+  live(b, 'green plans are the only living things that can make their own food');
+  check('ordinary sound-alike ("plans" for "plants") passes', b.status[1] === 'correct', b.status.slice(0, 4).join(','));
+  b = new Aligner(mk(P7));
+  b.feed(spokenWords('green plants are the only living things that can make their own food'));
+  ev5 = b.feed(spokenWords('this banana is called photosynthesis'));
+  check('ordinary misread in a final batch: marked wrong, reading goes on', b.status[14] === 'skipped' && b.mode === 'read' && b.tokens[b.cursor - 1].norm === 'photosynthesis', b.status.slice(12, 17).join(','));
+
+  // two words heard as one at the very end ("ownatural lons"): the reading still finishes
+  b = new Aligner(mk('The eye has its own natural lens'));
+  b.feed(spokenWords('the eye has'));
+  const ev6 = live(b, 'its ownatural lons');
+  check('end: two words heard as one, reading finishes', b.done && ev6.some((e) => e.type === 'done'), `${b.cursor}/${b.n} ${b.status.join(',')}`);
+
   console.log(fails ? `\n${fails} FAILED (fuzzy/pointer/alternatives)` : '\nALL FUZZY/POINTER/ALTERNATIVES PASS');
 }
 process.exitCode = fails ? 1 : 0;
