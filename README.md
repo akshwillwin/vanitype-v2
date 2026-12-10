@@ -148,6 +148,10 @@ back to itself).
 - Chrome/Edge send audio to their speech service, so live voice needs internet. VaniType itself
   stores no audio.
 - Kannada/Tamil/Bengali/Marathi/Telugu/Gujarati recognition and TTS voices vary by device; Android Chrome is best.
+  Where the browser has no voice for the language (Chrome on Windows has English and Hindi only), the demo,
+  the coach and the quiz speak through Google Translate's speech link instead. That link is unofficial and
+  undocumented: it needs internet, sends the text being spoken to Google, and may be rate-limited or changed.
+  After a few failures in a row the app stops using it and reads on in silence.
 - The fluency bands are indicative: NIPUN goals are set for grade-level text in the child's own language.
 - Class records live on one device; there is no sync between a school's phones yet.
 - Generated chapter questions are fill-the-gap only, and their quality depends on the chapter text.

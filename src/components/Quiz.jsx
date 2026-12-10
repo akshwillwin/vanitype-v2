@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Mic, MicOff, Volume2, X } from 'lucide-react';
 import { Recognizer, speechSupported } from '../lib/recognizer.js';
-import { hasVoiceFor, pickStudentVoice, softBuzz, softChime, speak, stopSpeaking } from '../lib/audio.js';
+import { canSpeak, pickStudentVoice, softBuzz, softChime, speak, stopSpeaking } from '../lib/audio.js';
 import { matchAnswer } from '../lib/quizmatch.js';
 import { SR_LANG, langName, t } from '../lib/i18n.js';
 import { similarity, spokenWords } from '../lib/text.js';
@@ -17,7 +17,7 @@ async function studentSays(text, lang, onWords, isCancelled, audible) {
   const words = text.split(/\s+/);
   let shown = 0;
   const show = (k) => { if (k > shown && !isCancelled()) { shown = k; onWords(words.slice(0, k).join(' ')); } };
-  if (audible && hasVoiceFor(lang)) {
+  if (audible && canSpeak(lang)) {
     const sv = pickStudentVoice(lang);
     const t0 = Date.now();
     const per = Math.max(260, (text.length * 70) / words.length);
@@ -122,7 +122,7 @@ function Questions({ passage, lang, demo, sound, demoVoice, onDone }) {
     setPicked(null); setHeard(''); setNote('');
     (async () => {
       await sleep(350);
-      if (hasVoiceFor(qLang)) await speak(q.q[qLang], { lang: qLang, rate: 0.95 });
+      if (canSpeak(qLang)) await speak(q.q[qLang], { lang: qLang, rate: 0.95 });
       if (cancelled) return;
       if (demo) {
         await sleep(600);
@@ -153,7 +153,7 @@ function Questions({ passage, lang, demo, sound, demoVoice, onDone }) {
 
       <div className="flex items-start gap-3">
         <p className="font-read text-[clamp(24px,3.2vw,36px)] font-medium leading-snug text-bright" lang={qLang}>{q.q[qLang]}</p>
-        {hasVoiceFor(qLang) && <button onClick={() => speak(q.q[qLang], { lang: qLang, rate: 0.95 })} className="btn-icon shrink-0" aria-label="Read the question aloud"><Volume2 size={18} /></button>}
+        {canSpeak(qLang) && <button onClick={() => speak(q.q[qLang], { lang: qLang, rate: 0.95 })} className="btn-icon shrink-0" aria-label="Read the question aloud"><Volume2 size={18} /></button>}
       </div>
       {qLang !== 'en' && q.q.en && <p className="mt-2 font-read text-[15px] text-sub">{q.q.en}</p>}
 

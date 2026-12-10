@@ -7,7 +7,7 @@ import { Aligner } from './lib/aligner.js';
 import { Recognizer, installLocal, localStatus, micErrorMessage, preferLocal, speechSupported } from './lib/recognizer.js';
 import { ANDROID, closeMic, micTrack, openMic, takeVoiceOnset, wantMic, wantTrackInput } from './lib/mic.js';
 import { pickDemoStumbles, runDemo } from './lib/demo.js';
-import { getVoices, hasVoiceFor, isSpeaking, pickStudentVoice, primeSpeech, softBuzz, softChime, speak, stopSpeaking, unlockAudio } from './lib/audio.js';
+import { canSpeak, cloudVoiceFor, getVoices, hasVoiceFor, isSpeaking, pickStudentVoice, primeCloud, primeSpeech, softBuzz, softChime, speak, stopSpeaking, unlockAudio } from './lib/audio.js';
 import { LANGS, SR_LANG, langName } from './lib/i18n.js';
 import * as store from './lib/store.js';
 import { addStudent, removeStudent } from './lib/classroom.js';
@@ -23,6 +23,7 @@ import ClassPanel from './components/ClassPanel.jsx';
 import { BadgeLogo } from './components/Brand.jsx';
 import DebugHud, { DEBUG, sample } from './components/DebugHud.jsx';
 
+const VOICE_LANGS = [['hi', 'Hindi'], ['kn', 'Kannada'], ['ta', 'Tamil'], ['te', 'Telugu'], ['bn', 'Bengali'], ['mr', 'Marathi'], ['gu', 'Gujarati']];
 const DEFAULTS = { hintLang: 'hi', mode: 'full', accent: 'indian', strictness: 'standard', quizOwn: true, stallSec: 6.5, engine: 'auto', sound: true, showHeard: true, demoVoice: true, band: '6-8', passageId: 'c7-photo' };
 const EMBEDDED = (() => { try { return window.self !== window.top; } catch { return true; } })();
 // Opened straight from a file (or plain http): Chrome cannot remember mic permission.
@@ -187,6 +188,7 @@ export default function App() {
   H.current.start = (demo = demoOn) => {
     unlockAudio();
     if (!demo) primeSpeech(); // lets later coach speech play even though it is not triggered by a click
+    primeCloud(passage.lang); // the same for the online voice (no voice in this browser for the language)
     setMicError('');
     if (!demo && !speechSupported) { setMicError(micErrorMessage('unsupported')); return; }
     stopAll();
@@ -199,7 +201,7 @@ export default function App() {
       const ctrl = new AbortController();
       demoRef.current = ctrl;
       setMicState('listening');
-      const audible = settings.demoVoice && hasVoiceFor(passage.lang);
+      const audible = settings.demoVoice && canSpeak(passage.lang);
       const student = pickStudentVoice(passage.lang, settings.accent);
       // spoken inside the click, so the browser allows all the demo audio that follows
       const introDone = audible
@@ -649,7 +651,7 @@ export default function App() {
               {hint && hintTok && (
                 <HintCard word={hint.word} entry={hintEntry} online={hintEntry?.online} passageLang={passage.lang} hintLang={hintLang} hint={hint}
                   onReplay={() => H.current.playWord(0.85)} onSlow={() => H.current.playWord(0.55)} onSkip={() => H.current.skip()}
-                  canSpeakMeaning={!!meaningForVoice && hintLang !== 'en' && hasVoiceFor(hintLang)} onSpeakMeaning={() => H.current.speakMeaning(meaningForVoice)}
+                  canSpeakMeaning={!!meaningForVoice && hintLang !== 'en' && canSpeak(hintLang)} onSpeakMeaning={() => H.current.speakMeaning(meaningForVoice)}
                   sheet={narrow} style={!narrow && hintPos ? { left: hintPos.left, top: hintPos.top } : undefined} />
               )}
             </div>
@@ -708,7 +710,7 @@ export default function App() {
       </footer>
 
       {panel === 'library' && <LibraryPanel current={passage.id} onPick={(id) => { const p = PASSAGES.find((x) => x.id === id); pick(id, p?.band); }} onClose={() => setPanel(null)} />}
-      {panel === 'settings' && <SettingsPanel settings={settings} set={setSettings} onClose={() => setPanel(null)} voicesInfo={`${voiceCount} total · Indian English ${getVoices().some((v) => /en[-_]IN/i.test(v.lang)) ? 'yes' : 'no'} · Hindi ${hasVoiceFor('hi') ? 'yes' : 'no'} · Kannada ${hasVoiceFor('kn') ? 'yes' : 'no'} · Tamil ${hasVoiceFor('ta') ? 'yes' : 'no'} · Bengali ${hasVoiceFor('bn') ? 'yes' : 'no'}`}
+      {panel === 'settings' && <SettingsPanel settings={settings} set={setSettings} onClose={() => setPanel(null)} voicesInfo={`${voiceCount} total · Indian English ${getVoices().some((v) => /en[-_]IN/i.test(v.lang)) ? 'yes' : 'no'} · ${VOICE_LANGS.map(([l, name]) => `${name} ${hasVoiceFor(l) ? 'yes' : cloudVoiceFor(l) ? 'online' : 'no'}`).join(' · ')}`}
         onReset={() => setData((d) => { const n = { ...d, history: [], words: {}, days: [] }; store.save(n); return n; })} />}
       {panel === 'progress' && <ProgressPanel data={student ? { ...data, history: data.history.filter((h) => h.studentId === student.id) } : data} onClose={() => setPanel(null)} onPracticeWords={practise} />}
       {panel === 'class' && <ClassPanel data={data} onClose={() => setPanel(null)}
