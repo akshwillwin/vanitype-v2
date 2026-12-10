@@ -56,7 +56,13 @@ export function getVoices() {
   try { return window.speechSynthesis?.getVoices() || []; } catch { return []; }
 }
 
-const byLang = (voices, re) => voices.filter((v) => re.test(String(v.lang).replace('_', '-')));
+// Apple's novelty and robotic voices (iPhone, iPad, Mac): never a reader
+const NOVELTY = /^(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|pipe organ|superstar|trinoids|whisper|wobble|zarvox|deranged|hysterical|ralph|fred|junior|kathy|princess|eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley)\b/i;
+const byLang = (voices, re) => {
+  const all = voices.filter((v) => re.test(String(v.lang).replace('_', '-')));
+  const real = all.filter((v) => !NOVELTY.test(v.name));
+  return real.length ? real : all;
+};
 
 // The coach: a clear voice, Indian English when available.
 export function pickVoice(lang = 'en', accent = 'indian') {
@@ -81,7 +87,7 @@ export function pickStudentVoice(lang = 'en', accent = 'indian') {
   const voices = getVoices();
   const pool = lang === 'en' ? byLang(voices, /^en/i) : byLang(voices, new RegExp(`^${lang}`, 'i'));
   const other = pool.filter((v) => v.name !== coach.name);
-  const pick = other.find((v) => /en-IN|india|female|heera|neerja|swara/i.test(`${v.lang} ${v.name}`)) || other[0];
+  const pick = other.find((v) => /en-IN|india|female|heera|neerja|swara|veena|isha|lekha|samantha|karen|moira|tessa/i.test(`${v.lang} ${v.name}`)) || other[0];
   return pick ? { voice: pick, pitch: 1.1 } : { voice: coach, pitch: 1.3 };
 }
 
@@ -110,7 +116,17 @@ export const cloudUrl = (lang, q) => `https://translate.google.com/translate_tts
 export const cloudVoiceFor = (lang) => CLOUD_LANGS.has(lang) && typeof Audio !== 'undefined' && cloudFails < 3
   && (typeof navigator === 'undefined' || navigator.onLine !== false);
 const localVoiceFits = (v, lang) => !!v && (lang === 'en' || String(v.lang).toLowerCase().startsWith(lang));
-const useCloud = (v, lang) => lang !== 'en' && !localVoiceFits(v, lang) && cloudVoiceFor(lang);
+// an empty voice list is one not loaded yet (iPhone): the browser then picks by
+// language itself, and iPhones, Android and Macs all have Hindi
+const useCloud = (v, lang) => lang !== 'en' && !localVoiceFits(v, lang) && cloudVoiceFor(lang) && getVoices().length > 0;
+
+// what spoke recently, for the debug overlay
+const spoken = [];
+export const speechLog = () => spoken.slice();
+const logSpeech = (text, engine, v, lang) => {
+  spoken.push({ text: text.slice(0, 32), engine, voice: v ? `${v.name} (${v.lang})` : engine === 'online' ? `google ${lang}` : `browser default ${TTS_LANG[lang] || lang}` });
+  if (spoken.length > 12) spoken.shift();
+};
 
 // split at sentence and clause ends, then at spaces, into pieces the link takes
 export function cloudChunks(text, max = CLOUD_MAX) {
@@ -214,11 +230,13 @@ export function speak(text, { lang = 'en', accent = 'indian', rate = 0.9, pitch 
     stopCloud();
     const local = voice !== undefined ? voice : pickVoice(lang, accent);
     if (useCloud(local, lang)) {
+      logSpeech(str, 'online', null, lang);
       if (synth?.speaking || synth?.pending) synth.cancel();
       speakCloud(str, lang, { rate, volume, onStart, finish });
       return;
     }
     if (!synth || typeof SpeechSynthesisUtterance === 'undefined') { setTimeout(() => finish(false), 300); return; }
+    logSpeech(str, 'browser', local, lang);
     const go = () => {
       try {
         u = new SpeechSynthesisUtterance(str);

@@ -23,9 +23,10 @@ const wav = (() => {
 let fails = 0;
 const check = (name, cond, extra = '') => { console.log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '  ' + extra)); if (!cond) fails++; };
 
-async function demo(browser, id, { broken = false, ms = 9000 } = {}) {
+async function demo(browser, id, { broken = false, ms = 9000, voices = null } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   await ctx.addInitScript(MOCK);
+  if (voices) await ctx.addInitScript((v) => { window.speechSynthesis.getVoices = () => v; }, voices);
   await ctx.addInitScript((pid) => { if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1'); localStorage.setItem('vanitype.v1', JSON.stringify({ settings: { passageId: pid } })); } }, id);
   const cloud = [];
   await ctx.route('https://translate.google.com/**', (route) => {
@@ -45,9 +46,10 @@ async function demo(browser, id, { broken = false, ms = 9000 } = {}) {
     await page.waitForTimeout(1500);
     lit.push(await page.evaluate(() => [...document.querySelectorAll('section[aria-label="Reading passage"] .w')].filter((e) => /w-correct|w-recovered|w-preview/.test(e.className)).length));
   }
-  const local = await page.evaluate(() => window.__spoken.filter((s) => !s.dropped && s.text.trim()).length);
+  const said = await page.evaluate(() => window.__spoken.filter((s) => !s.dropped && s.text.trim()));
+  const local = said.length;
   await ctx.close();
-  return { cloud, lit, local, errors };
+  return { cloud, lit, local, said, errors };
 }
 
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
@@ -63,6 +65,19 @@ for (const [id, lang] of [['c7-photo', 'en'], ['hi-ped', 'hi']]) {
   const r = await demo(browser, id, { ms: 6000 });
   check(`${lang}: the browser's own voice, never the online one`, !r.cloud.length && r.local >= 2, `cloud ${r.cloud.length}, local ${r.local}`);
 }
+// iPhone: Apple's novelty voices are listed as English too; the demo student
+// must not read in one of them
+const IPHONE = ['Albert', 'Bad News', 'Bubbles', 'Eddy (English (US))', 'Grandpa (English (UK))', 'Rishi', 'Samantha', 'Zarvox', 'Lekha']
+  .map((name, i) => ({ name, lang: name === 'Rishi' ? 'en-IN' : name === 'Lekha' ? 'hi-IN' : name.includes('UK') ? 'en-GB' : 'en-US', voiceURI: 'v' + i, localService: true }));
+let iv = await demo(browser, 'c6-magnets', { ms: 6000, voices: IPHONE });
+const used = [...new Set(iv.said.map((x) => x.voice))];
+check('iPhone voices: no novelty voice reads', used.length && used.every((v) => ['Rishi', 'Samantha'].includes(v)), used.join(', '));
+iv = await demo(browser, 'hi-ped', { ms: 6000, voices: IPHONE });
+check('iPhone voices: Hindi uses Lekha, not the online voice', !iv.cloud.length && iv.said.some((x) => x.voice === 'Lekha'), `cloud ${iv.cloud.length}`);
+// a voice list not loaded yet: the browser picks by language itself
+iv = await demo(browser, 'hi-ped', { ms: 6000, voices: [] });
+check('voice list still empty: Hindi left to the browser, not the online voice', !iv.cloud.length && iv.local >= 2, `cloud ${iv.cloud.length}, local ${iv.local}`);
+
 const r = await demo(browser, 'kn-neeru', { broken: true, ms: 15000 });
 check('online voice unreachable: demo still reads on in silence', r.lit.at(-1) > 10, r.lit.join(','));
 check('online voice unreachable: given up after a few tries', r.cloud.length <= 4, `${r.cloud.length} requests`);
