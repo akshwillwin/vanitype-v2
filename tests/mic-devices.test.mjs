@@ -26,5 +26,15 @@ check('iPhone detected (Chrome and Safari)', (await load('iphoneChrome')).IOS &&
 check('iPad asking for desktop pages detected', (await load('ipadDesktop')).IOS === true);
 check('a Mac is not an iPad', (await load('mac')).IOS === false);
 check('?mic=off: never', (await load('windows', '?mic=off')).wantMic() === false);
+
+// Bluetooth headset mics (phone-call quality) vs built-in and wired ones
+const m = await load('windows');
+const BT = ['Default - Headset (AirPods Pro) (Bluetooth)', 'Headset Microphone (AirPods Pro Hands-Free AG Audio)', 'AirPods Pro', 'Headset (WH-1000XM4 Hands-Free AG Audio)',
+  'Galaxy Buds2 Pro', 'boAt Rockerz 450', 'JBL Tune 510BT', 'Bluetooth headset', 'Jabra Elite 75t', 'Bose QC45', 'Soundcore Life Q30', 'Nothing Ear (2)', 'Buds3 Pro', 'OnePlus Buds 3'];
+const WIRED = ['Microphone Array (Realtek(R) Audio)', 'Default - Microphone (Realtek(R) Audio)', 'MacBook Pro Microphone', 'Headset Microphone (USB Audio Device)',
+  'Microphone (HyperX Cloud II Wireless)', 'Built-in Microphone', 'Speakerphone', 'Headset earpiece', 'Logitech USB Headset', 'Blue Yeti', ''];
+for (const l of BT) check(`bluetooth: "${l}"`, m.isBluetoothMic(l) === true);
+for (const l of WIRED) check(`not bluetooth: "${l}"`, m.isBluetoothMic(l) === false);
+
 console.log(fails ? `\n${fails} FAILED (mic devices)` : '\nALL MIC DEVICES PASS');
 process.exit(fails ? 1 : 0);

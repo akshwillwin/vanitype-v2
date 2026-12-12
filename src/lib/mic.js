@@ -67,6 +67,31 @@ export function closeMic() {
 
 export const micTrack = () => (mic?.track.readyState === 'live' ? mic.track : null);
 
+// A Bluetooth headset's microphone (AirPods and the like) works in hands-free
+// mode: the voice arrives at telephone quality and the recogniser mishears far
+// more. Plain "headset" is not enough: wired USB headsets are fine.
+const BLUETOOTH = /bluetooth|airpods|hands-?free|\bbuds?\d*\b|\bbeats\b|\bbose\b|jabra|wh-1000|wf-1000|\bjbl\b|soundcore|\bboat\b|nothing ear|\bbt\b/i;
+export const isBluetoothMic = (label) => BLUETOOTH.test(label || '');
+export let lastMicBluetooth = null; // for the debug overlay
+
+// The microphone the recogniser hears: the cleaned stream's, else the
+// browser's default input (names are only given once the mic is allowed).
+export async function micLabel() {
+  const t = micTrack();
+  if (t?.label) return t.label;
+  try {
+    const ins = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.label);
+    return (ins.find((d) => d.deviceId === 'default') || ins[0])?.label || '';
+  } catch { return ''; }
+}
+
+export async function bluetoothMicInUse() {
+  const label = await micLabel();
+  if (!label) return null; // unknown: not allowed yet, or no names given
+  lastMicBluetooth = isBluetoothMic(label);
+  return lastMicBluetooth;
+}
+
 // 0..1 level of the cleaned signal (null with no stream). Also notes when the
 // student starts to speak after a pause, for latency measurement.
 export function micLevel(now = performance.now()) {

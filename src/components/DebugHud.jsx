@@ -1,6 +1,6 @@
 import { useEffect, useReducer } from 'react';
 import { localStatusNow } from '../lib/recognizer.js';
-import { micTrack, ANDROID, IOS, TRACK_INPUT, wantMic, wantTrackInput } from '../lib/mic.js';
+import { micTrack, ANDROID, IOS, TRACK_INPUT, wantMic, wantTrackInput, lastMicBluetooth } from '../lib/mic.js';
 import { getVoices, pickVoice, speechLog } from '../lib/audio.js';
 
 // Open the app with ?debug to see where the time goes on THIS device:
@@ -33,7 +33,7 @@ function device() {
     mobile: n.userAgentData?.mobile ?? null,
     platform: n.userAgentData?.platform ?? null,
     screen: `${screen.width}x${screen.height}@${devicePixelRatio}`,
-    androidDetected: ANDROID, iosDetected: IOS, trackInputSupported: TRACK_INPUT, micStream: wantMic(), trackToRecognizer: wantTrackInput(),
+    androidDetected: ANDROID, iosDetected: IOS, trackInputSupported: TRACK_INPUT, micStream: wantMic(), trackToRecognizer: wantTrackInput(), bluetoothMic: lastMicBluetooth,
   };
 }
 

@@ -1,11 +1,11 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, BarChart3, BookOpen, FilePlus2, Info, Mic, RotateCcw, Settings2, Sparkles, Square, Users, Wand2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, BarChart3, BookOpen, FilePlus2, Headphones, Info, Mic, RotateCcw, Settings2, Sparkles, Square, Users, Wand2, X } from 'lucide-react';
 import { BANDS, NATIVE_DICT, PASSAGES } from './data/passages.js';
 import { DICT, GLOBAL_ALTS } from './data/dictionary.js';
 import { STOPWORDS, isLatin, syllabify, tokenize, wordCount } from './lib/text.js';
 import { Aligner } from './lib/aligner.js';
 import { Recognizer, installLocal, localStatus, micErrorMessage, preferLocal, speechSupported } from './lib/recognizer.js';
-import { ANDROID, closeMic, micTrack, openMic, takeVoiceOnset, wantMic, wantTrackInput } from './lib/mic.js';
+import { ANDROID, bluetoothMicInUse, closeMic, micTrack, openMic, takeVoiceOnset, wantMic, wantTrackInput } from './lib/mic.js';
 import { pickDemoStumbles, runDemo } from './lib/demo.js';
 import { canSpeak, cloudVoiceFor, getVoices, hasVoiceFor, isSpeaking, pickStudentVoice, primeCloud, primeSpeech, softBuzz, softChime, speak, stopSpeaking, unlockAudio } from './lib/audio.js';
 import { LANGS, SR_LANG, langName } from './lib/i18n.js';
@@ -131,6 +131,10 @@ export default function App() {
   const [heard, setHeard] = useState({ final: '', interim: '' });
   const [micState, setMicState] = useState('idle');
   const [micError, setMicError] = useState('');
+  // a Bluetooth headset mic is in use (AirPods...): suggest the built-in one
+  const [btMic, setBtMic] = useState(false);
+  const [btTipHidden, setBtTipHidden] = useState(() => { try { return sessionStorage.getItem('vanitype.btTipHidden') === '1'; } catch { return false; } });
+  const checkMic = () => bluetoothMicInUse().then((bt) => { if (bt !== null) setBtMic(bt); });
   const [result, setResult] = useState(null);
   const [panel, setPanel] = useState(null);
   const [importer, setImporter] = useState(false);
@@ -240,7 +244,7 @@ export default function App() {
           track: wantTrackInput() ? micTrack : null,
           onFinal: (w, _text, alts) => H.current.onFinal(w, alts),
           onInterim: (w, _text, alts) => H.current.onInterim(w, alts),
-          onState: (st) => setMicState(st === 'idle' ? 'idle' : 'listening'),
+          onState: (st) => { setMicState(st === 'idle' ? 'idle' : 'listening'); if (st !== 'idle' && !s.micChecked) { s.micChecked = true; checkMic(); } },
           onError: (code) => setMicError(micErrorMessage(code)),
           // the mic was deaf between sessions (Android: after almost every phrase)
           onRestart: (gapMs) => { if (S.current === s && !s.ended && !s.hintMuted) s.al.noteGap(gapMs, Date.now()); },
@@ -505,6 +509,14 @@ export default function App() {
   }, [hint?.index, narrow]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => stopAll(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  // headset connected or taken off mid-reading: check the mic again
+  useEffect(() => {
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return undefined;
+    const onChange = () => { const s = S.current; if (s && !s.ended && !s.demo) checkMic(); };
+    md.addEventListener('devicechange', onChange);
+    return () => md.removeEventListener('devicechange', onChange);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     try { if ((location.hash === '#read') !== (view === 'read')) history.replaceState(null, '', view === 'read' ? '#read' : location.pathname + location.search); } catch { /* sandboxed */ }
     window.scrollTo({ top: 0 });
@@ -623,6 +635,19 @@ export default function App() {
               {micError || (!speechSupported ? micErrorMessage('unsupported') : EMBEDDED ? 'You are viewing an embedded preview, which blocks the microphone. Demo Mode is on. Open the deployed site for live voice reading.' : offline ? 'You are offline. The library, Demo Mode, hints, class records and progress all still work. Live listening needs a connection on most phones, so turn on Demo Mode or reconnect.' : 'You opened VaniType straight from a file, so Chrome cannot remember the microphone permission and may ask again during a session. For smooth reading, put it online: drag the file onto app.netlify.com/drop (about a minute) and open that https link.')}
             </span>
             {!demoOn && <button onClick={() => setDemoOn(true)} className="pill text-amber"><Wand2 size={14} />turn on demo mode</button>}
+          </div>
+        </div>
+      )}
+
+      {btMic && !btTipHidden && !demoOn && phase !== 'results' && (
+        <div className="mx-auto mt-4 w-full max-w-6xl px-4 sm:px-8" role="status" aria-label="Microphone tip">
+          <div className="flex items-start gap-3 border border-line bg-panel px-4 py-2.5 text-[13px] text-text">
+            <Headphones size={16} className="mt-0.5 shrink-0 text-ochre" />
+            <span className="min-w-0 flex-1">
+              You are using a Bluetooth headset microphone (like AirPods). Headsets send your voice at phone-call quality, so words get misheard.
+              For better results, use the built-in microphone: on a laptop, choose it under Sound settings, Input; on a phone, read without the headset.
+            </span>
+            <button onClick={() => { setBtTipHidden(true); try { sessionStorage.setItem('vanitype.btTipHidden', '1'); } catch { /* ignore */ } }} className="btn-icon shrink-0" aria-label="Dismiss microphone tip"><X size={16} /></button>
           </div>
         </div>
       )}
