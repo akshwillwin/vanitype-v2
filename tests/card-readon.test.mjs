@@ -53,5 +53,28 @@ for (const SKIP of [800, 2500, 5000, 60000]) { // tap skip at once, soon, later,
   console.log(`${ok ? 'OK ' : 'BAD'} skip after ${SKIP / 1000}s: ${n} readings, cards ${(cards / n).toFixed(2)} each, card chains ${chains}, unfinished ${unfinished}`);
   bad.slice(0, 5).forEach((b) => console.log('   ' + b));
 }
+// After saying the card's word, the reader carries on from where they had got
+// to before the card opened (iPhone: "material" card raised on "a attracts
+// objects made of"; then "material", then "made of iron"): the words in
+// between were read, not skipped, and must not open another card.
+{
+  const toks = build(PASSAGES.find((x) => x.id === 'c6-magnets'));
+  const mat = toks.findIndex((t) => t.norm === 'material');
+  const go = (after) => {
+    const al = new Aligner(toks); let now = 1000; const evs = [];
+    al.final('a magnet is a'.split(' '), now += 1500);
+    al.stumble(mat, 'struggling', 'attracts', now, []);
+    al.final(['material'], now += 4000);
+    evs.push(...al.final(after.split(' '), now += 1500));
+    return { cards: evs.filter((e) => e.type === 'stumble').map((e) => toks[e.index].norm), red: toks.slice(0, 16).map((t, j) => (/missed|skipped/.test(al.status[j]) ? t.norm : null)).filter(Boolean), rec: al.status[mat] };
+  };
+  for (const [after, wantRed] of [['made of iron nickel and cobalt', []], ['nickel and cobalt every magnet', []], ['that attracts objects made of iron', []], ['made of iron cobalt every magnet', ['nickel']]]) {
+    const r = go(after);
+    const ok = r.rec === 'recovered' && !r.cards.length && JSON.stringify(r.red) === JSON.stringify(wantRed);
+    if (!ok) fails++;
+    console.log(`${ok ? 'OK ' : 'BAD'} recovered card, then "${after}": cards [${r.cards}] red [${r.red}] (want [${wantRed}])`);
+  }
+}
+
 console.log(fails ? '\nREADING ON THROUGH A CARD FAILED' : '\nREADING ON THROUGH A CARD PASSES');
 process.exit(fails ? 1 : 0);

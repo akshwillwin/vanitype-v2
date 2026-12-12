@@ -642,6 +642,12 @@ export class Aligner {
         this.mode = 'read'; this.hint = null;
         this.log.push({ t: now, type: 'recovered', index: tok && this.cursor - 1 });
         events.push({ type: 'recovered', index: this.cursor - 1, attempts: h.attempts });
+        // The card often opens because the reader had already gone on ("…a
+        // attracts objects made of"); after saying the word they carry on from
+        // where they were, not from the word after it. Those words were read:
+        // allow for as many as fit in the time the card was open. Never ends the
+        // reading on its own, and is used up once the reader is placed.
+        this.noteGap(now - h.t0, now, { max: CARD_MAX_WORDS, end: false });
         if (this.done) events.push({ type: 'done' });
         return words.slice(i + extra + 1);
       }
