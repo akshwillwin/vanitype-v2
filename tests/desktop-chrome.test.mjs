@@ -25,8 +25,8 @@ const KNOWN = new Set(['meena', 'arjun', 'ambedkar', 'india']);
 function build(p) { const tk = tokenize(p.text); return tk.map((t, i) => { const e = DICT[t.norm]; const word = t.display.replace(/^[^\p{L}]+/u, ''); const ss = i === 0 || /[.!?"“”]$/.test(tk[i - 1].display);
   return { ...t, isStop: STOPWORDS.has(t.norm), isDict: !!e, alts: [...(e?.alt || []), ...(GLOBAL_ALTS[t.norm] || [])].map((a) => a.replace(/[\s-]/g, '')), isName: !e && isLatin(t.norm) && (KNOWN.has(t.norm) || (!ss && /^[A-Z]/.test(word) && !STOPWORDS.has(t.norm))) }; }); }
 // script: list of steps: 'live:text' | 'final:text' | 'phrase:text' (grows then finalises) | 'wait:ms' | 'skip'
-function replay(id, script, { muteMs = 1500, strictness = 'standard' } = {}) {
-  const p = PASSAGES.find((x) => x.id === id); const toks = build(p); const al = new Aligner(toks, { strictness });
+function replay(id, script, { muteMs = 1500, strictness = 'standard', quietMisreads = false } = {}) {
+  const p = PASSAGES.find((x) => x.id === id); const toks = build(p); const al = new Aligner(toks, { strictness, quietMisreads });
   let now = 1000; const log = []; let rec; let mutedUntil = 0;
   const handle = (evs) => evs.forEach((e) => { if (e.type === 'stumble') { log.push(`CARD ${toks[e.index].norm} (${e.reason}${e.heard ? ', heard ' + e.heard : ''})`); rec.mute(); mutedUntil = now + muteMs; } else if (e.type !== 'done') log.push(`[${e.type} ${toks[e.index]?.norm ?? ''}]`); if (e.type === 'moved-on' || e.type === 'recovered') rec.unmute(); });
   const T = (k, w) => { if (process.env.TRACE) log.push(`  ${k} "${w.join(' ')}" -> cursor ${al.cursor} (${toks[al.cursor]?.norm}) mode ${al.mode} utt ${JSON.stringify(al.utt)} carry ${al.carry}`); };
@@ -101,6 +101,21 @@ r = replay('c6-magnets', [...MAG, 'live:north', 'live:northport', 'final:northpo
 check('"north" revised to "northport": "pole" not skipped', !cards(r).length && !r.marks.some((m) => /^(north|pole)=(skipped|missed)/.test(m)), cards(r).join(' ') + ' ' + r.marks.join(' '));
 r = replay('c6-magnets', [...MAG, 'phrase:north bowl and the south pole if you bring two like poles close together', 'wait:3000']);
 check('"north bowl": the misread "pole" is still marked', r.marks.includes('pole=skipped'), r.marks.join(' '));
+
+// iPhone (Apple's recogniser, too unreliable to tell a misread from a
+// mishearing): an ordinary word heard as another word is not marked red;
+// a skipped word still is, a tricky word still gets its card, Strict is unchanged
+const IPH = ['phrase:a magnet is a material that attracts objects made of iron decline and cobalt', 'phrase:every magnet has two poles called the north pole and the south pole'];
+r = replay('c6-magnets', IPH);
+check('laptop: "decline" for "nickel" is marked', r.marks.includes('nickel=skipped'), r.marks.slice(0, 3).join(' '));
+r = replay('c6-magnets', IPH, { quietMisreads: true });
+check('iPhone: "decline" for "nickel" is not marked', !r.marks.some((m) => /=(skipped|missed)$/.test(m)), r.marks.slice(0, 3).join(' '));
+r = replay('c6-magnets', ['phrase:a magnet is a material that attracts objects made of iron nickel and cobalt', 'phrase:every magnet has two called the north pole and the south pole'], { quietMisreads: true });
+check('iPhone: a skipped word is still marked', r.marks.includes('poles=skipped'), r.marks.slice(0, 3).join(' '));
+r = replay('c6-magnets', ['phrase:a magnet is a material that attracts objects made of iron nickel and', 'phrase:cobra every magnet has two poles', 'wait:3000'], { quietMisreads: true });
+check('iPhone: a tricky word misread still gets its card', cards(r).some((c) => c.startsWith('CARD cobalt')), cards(r).join(' ') + ' ' + r.marks.slice(0, 3).join(' '));
+r = replay('c6-magnets', ['phrase:a magnet is a material that attracts objects made of iron decline and cobalt', 'wait:3000'], { quietMisreads: true, strictness: 'strict' });
+check('iPhone in Strict: unchanged (a card)', cards(r).some((c) => c.startsWith('CARD nickel')), cards(r).join(' '));
 
 console.log(fails ? `\n${fails} FAILED (desktop chrome)` : '\nALL DESKTOP CHROME PASS');
 process.exit(fails ? 1 : 0);

@@ -5,7 +5,7 @@ import { DICT, GLOBAL_ALTS } from './data/dictionary.js';
 import { STOPWORDS, isLatin, syllabify, tokenize, wordCount } from './lib/text.js';
 import { Aligner } from './lib/aligner.js';
 import { Recognizer, installLocal, localStatus, micErrorMessage, preferLocal, speechSupported } from './lib/recognizer.js';
-import { ANDROID, bluetoothMicInUse, closeMic, micTrack, openMic, takeVoiceOnset, wantMic, wantTrackInput } from './lib/mic.js';
+import { ANDROID, IOS, bluetoothMicInUse, closeMic, micTrack, openMic, takeVoiceOnset, wantMic, wantTrackInput } from './lib/mic.js';
 import { pickDemoStumbles, runDemo } from './lib/demo.js';
 import { canSpeak, cloudVoiceFor, getVoices, hasVoiceFor, isSpeaking, pickStudentVoice, primeCloud, primeSpeech, softBuzz, softChime, speak, stopSpeaking, unlockAudio } from './lib/audio.js';
 import { LANGS, SR_LANG, langName } from './lib/i18n.js';
@@ -197,7 +197,7 @@ export default function App() {
     if (!demo && !speechSupported) { setMicError(micErrorMessage('unsupported')); return; }
     stopAll();
     const now = Date.now();
-    const s = { al: new Aligner(tokens, { strictness: settings.strictness, now }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false };
+    const s = { al: new Aligner(tokens, { strictness: settings.strictness, now, quietMisreads: IOS && !demo }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false };
     S.current = s;
     setHint(null); setPreview(0); setHeard({ final: '', interim: '' }); setResult(null);
     setPhase('reading');

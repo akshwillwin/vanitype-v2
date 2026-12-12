@@ -47,7 +47,7 @@ const REPEAT_WORDS = new Set(['repeat', 'again', 'replay', 'phirse', 'dobara', '
 const len = (s) => Array.from(s).length;
 
 export class Aligner {
-  constructor(tokens, { strictness = 'standard', now = Date.now() } = {}) {
+  constructor(tokens, { strictness = 'standard', now = Date.now(), quietMisreads = false } = {}) {
     this.tokens = tokens;
     this.n = tokens.length;
     this.status = new Array(this.n).fill('pending');
@@ -66,6 +66,11 @@ export class Aligner {
     // vocabulary being taught, and a real stall, open a correction.
     this.strictness = strictness;
     this.forgiving = strictness !== 'strict';
+    // A recogniser too unreliable to tell a misread from a mishearing (Apple's,
+    // on iPhone and iPad: "salon" for "sailors used", "pool" for "however"):
+    // an ordinary word heard as another word is not marked red. Tricky words
+    // still get their card, and skipped words are still marked.
+    this.quietMisreads = quietMisreads && this.forgiving;
     this.log = [];
     this.utt = null; // token range committed from the current live utterance
     this.liveErr = null; // a wrong word seen in the live transcript, not yet confirmed
@@ -316,6 +321,7 @@ export class Aligner {
 
   // an ordinary word read as a different word: red, in the report, no card
   misread(j, heard, now) {
+    if (this.quietMisreads) { this.mark(j, 'correct', heard); this.log.push({ t: now, type: 'misheard', index: j, heard }); return; }
     this.mark(j, 'skipped', heard);
     this.log.push({ t: now, type: 'unclear', index: j, heard });
   }
@@ -619,7 +625,7 @@ export class Aligner {
       // an unrelated word, but the reading carried straight on: most likely the
       // recogniser misheard. Flag it (red underline) without stopping the reader.
       if (!t.isDict && i + 1 < words.length && this.strong(this.tokens[c + 1], words[i + 1])) {
-        this.mark(c, 'skipped', w); this.log.push({ t: now, type: 'unclear', index: c, heard: w }); this.advance(now); continue;
+        this.misread(c, w, now); this.advance(now); continue;
       }
       this.stray++;
       if (this.stray >= 2) { this.stumble(c, 'struggling', w, now, events); return events; }
@@ -967,7 +973,7 @@ export class Aligner {
   trickyWords() {
     const seen = new Map();
     this.log.forEach((e) => {
-      if (e.index == null || e.index >= this.n || e.type === 'moved-on') return; // the card's own entry says why
+      if (e.index == null || e.index >= this.n || e.type === 'moved-on' || e.type === 'misheard') return; // the card's own entry says why; a misheard word was read
       const tok = this.tokens[e.index];
       if (!tok || (tok.isStop && e.type !== 'stumble')) return;
       const prev = seen.get(e.index) || { index: e.index, word: tok.display.replace(/[^\p{L}\p{N}'’]/gu, ''), norm: tok.norm, reasons: new Set(), heard: null };
