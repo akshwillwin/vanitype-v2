@@ -90,5 +90,17 @@ for (const strictness of ['standard', 'strict']) {
 r = replay('c5-seeds', [P[0], 'phrase:some seeds like those of the cotton plant are lies and fluffy', 'wait:3000'], { strictness: 'strict' });
 check('strict: an ordinary word misread still gets its card', cards(r).some((c) => c.startsWith('CARD light')), cards(r).join(' '));
 
+// two words run together with the second misheard: "north pole" as "northport"
+// (iPhone). A card on "north" then, or "pole" skipped, was wrong; a real
+// misreading next to it is still marked.
+const MAG = ['phrase:a magnet is a material that attracts objects made of iron nickel and cobalt', 'phrase:every magnet has two poles called the'];
+const REST_MAG = 'phrase:and the south pole if you bring two like poles close together';
+r = replay('c6-magnets', [...MAG, 'phrase:northport and the south pole if you bring two like poles close together', 'wait:3000']);
+check('"northport" for "north pole": no card, nothing marked', !cards(r).length && !r.marks.some((m) => /^(north|pole)=(skipped|missed)/.test(m)), cards(r).join(' ') + ' ' + r.marks.join(' '));
+r = replay('c6-magnets', [...MAG, 'live:north', 'live:northport', 'final:northport', REST_MAG, 'wait:3000']);
+check('"north" revised to "northport": "pole" not skipped', !cards(r).length && !r.marks.some((m) => /^(north|pole)=(skipped|missed)/.test(m)), cards(r).join(' ') + ' ' + r.marks.join(' '));
+r = replay('c6-magnets', [...MAG, 'phrase:north bowl and the south pole if you bring two like poles close together', 'wait:3000']);
+check('"north bowl": the misread "pole" is still marked', r.marks.includes('pole=skipped'), r.marks.join(' '));
+
 console.log(fails ? `\n${fails} FAILED (desktop chrome)` : '\nALL DESKTOP CHROME PASS');
 process.exit(fails ? 1 : 0);

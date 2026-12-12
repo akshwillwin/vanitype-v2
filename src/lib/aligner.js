@@ -199,7 +199,7 @@ export class Aligner {
     const extra = this.concatMatch(t, ws, i);
     if (extra) return { words: extra + 1, tokens: 1, heard: ws.slice(i, i + extra + 1).join(' ') };
     const t1 = this.tokens[c + 1];
-    if (t1 && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w)) return { words: 1, tokens: 2, heard: w };
+    if (this.pairAt(c, w)) return { words: 1, tokens: 2, heard: w };
     if (t.isStop && t1 && (this.strong(t1, w) || this.pairAt(c + 1, w))) return { words: 0, tokens: 1, heard: null }; // dropped "the"/"a" ("a newshore")
     if (t.isName && (this.nameOk(t, w) || (t1 && ws[i + 1] && this.strong(t1, ws[i + 1])) || (t1 && this.strong(t1, w)))) {
       return t1 && this.strong(t1, w) ? { words: 0, tokens: 1, heard: null } : { words: 1, tokens: 1, heard: w };
@@ -211,7 +211,12 @@ export class Aligner {
   // two tokens heard as one word ("newshore" for "new shore")
   pairAt(j, w) {
     const t = this.tokens[j], t1 = this.tokens[j + 1];
-    return !!(t && t1 && w && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w));
+    if (!(t && t1 && w)) return false;
+    if (this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w)) return true;
+    // the first word whole, the second misheard in the run ("northport" for
+    // "north pole"); never a tricky second word, nor "the"/"a" (anything fits)
+    const rest = w.slice(t.norm.length);
+    return this.forgiving && !t1.isDict && !t1.isStop && len(t.norm) >= 3 && w.startsWith(t.norm) && len(rest) >= 2 && this.heardLike(t1, rest);
   }
 
   concatMatch(tok, words, i, fn = this.strong.bind(this)) {
@@ -541,8 +546,7 @@ export class Aligner {
       const extra = this.concatMatch(t, words, i);
       if (extra) { this.mark(c, 'correct', words.slice(i, i + extra + 1).join(' ')); this.advance(now); i += extra; continue; }
 
-      const t1 = this.tokens[c + 1];
-      if (t1 && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, w)) {
+      if (this.pairAt(c, w)) {
         this.mark(c, 'correct', w); this.advance(now); this.mark(c + 1, 'correct', w); this.advance(now); continue;
       }
       // "a" dropped and the next two words run together ("reach newshore")
@@ -720,8 +724,10 @@ export class Aligner {
       const extra = this.concatMatch(t, ws, i);
       if (extra) { i += extra + 1; j++; continue; }
       // two words heard as one ("ownatural"), as acceptAt took them
-      const t1 = this.tokens[j + 1];
-      if (j + 1 < end && this.strong({ ...t, norm: t.norm + t1.norm, isDict: t.isDict || t1.isDict }, ws[i])) { i++; j += 2; continue; }
+      if (j + 1 < end && this.pairAt(j, ws[i])) { i++; j += 2; continue; }
+      // the last word placed, revised into it and the next ("north" then
+      // "northport" for "north pole"): the next word was said too
+      if (j + 1 === end && end === this.cursor && !this.done && this.pairAt(j, ws[i])) return { i: i + 1, j: end, extend: ws[i] };
       if (this.rereadOf(j, ws[i])) { i++; continue; } // a word re-read: consumes no token
       if (t.isStop) { j++; continue; }
       if (j + 1 < end && this.strong(this.tokens[j + 1], ws[i])) { j++; continue; }
@@ -743,7 +749,9 @@ export class Aligner {
     if (this.done) return out;
     if (!this.utt) this.utt = { start: this.uttStart(ws), end: this.cursor };
     if (this.utt.end !== this.cursor) this.utt.end = this.cursor;
-    let { i } = this.walk(ws, 0, this.utt.start, this.utt.end);
+    const placed = this.walk(ws, 0, this.utt.start, this.utt.end);
+    let { i } = placed;
+    if (placed.extend) { this.mark(this.cursor, 'correct', placed.extend); this.advance(now); out.committed++; if (this.done) return out; }
     const stable = ws.length - 1; // the newest word may still change
     let err = null;
     while (i < stable && !this.done) {
@@ -847,6 +855,7 @@ export class Aligner {
       const end = this.utt ? this.utt.end : this.cursor;
       if (start < end) {
         const w = this.walk(ws, 0, start, end);
+        if (w.extend) { this.mark(this.cursor, 'correct', w.extend); this.advance(now); }
         rest = ws.slice(w.i);
         if (this.utt && w.i >= ws.length && w.j < end) carry = w.j;
       }
