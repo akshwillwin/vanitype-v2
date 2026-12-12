@@ -19,6 +19,9 @@ class FakeRec {
   }
   endByItself() { this.alive = false; this.onend?.(); }
 }
+// on-device recognition offered, as Chrome does (only used where a test asks for it)
+FakeRec.available = async () => 'available';
+FakeRec.prototype.processLocally = false;
 globalThis.window = { SpeechRecognition: FakeRec };
 const { Recognizer, MAX_ALTERNATIVES } = await import('../src/lib/recognizer.js');
 
@@ -110,6 +113,34 @@ r3.stop();
   rc.emit(['as if it'], false);
   check('after the card: the next result is whole', live.at(-1) === 'as if it', live.at(-1));
   r4.stop();
+}
+
+// A noisy room: on-device recognition hears a voice but returns no words, and
+// the app swaps to the cloud engine. Words live at that moment are kept; a
+// network failure on the cloud goes back to on-device; offline, no swap.
+{
+  const fin = [];
+  const n = new Recognizer({ lang: 'en-IN', local: true, onFinal: (w) => fin.push(w.join(' ')), onInterim: () => {} });
+  n.start();
+  const first = recs.at(-1);
+  check('noise swap: starts on-device', first.processLocally === true);
+  first.emit(['green plants are'], false);
+  check('noise swap: done when asked', n.useCloud() === true);
+  const cloud = recs.at(-1);
+  check('noise swap: a new cloud session', cloud !== first && !cloud.processLocally && n.summary().engine === 'cloud', n.summary().engine);
+  check('noise swap: live words kept', fin.includes('green plants are'), JSON.stringify(fin));
+  check('noise swap: only once', n.useCloud() === false);
+  cloud.onerror?.({ error: 'network' });
+  cloud.endByItself();
+  check('noise swap: cloud network failure goes back to on-device', recs.at(-1).processLocally === true && n.summary().fallbacks.includes('on-device'), JSON.stringify(n.summary().fallbacks));
+  n.stop();
+  const off = new Recognizer({ lang: 'en-IN', local: true, onFinal: () => {}, onInterim: () => {} });
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true });
+  off.start();
+  check('noise swap: not when offline', off.useCloud() === false && recs.at(-1).processLocally === true);
+  off.stop();
+  if (nav) Object.defineProperty(globalThis, 'navigator', nav);
 }
 
 console.log(fails ? `\n${fails} FAILED (recognizer)` : '\nALL RECOGNIZER PASS');

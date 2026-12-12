@@ -34,7 +34,7 @@ export const wantTrackInput = () => wantMic() && (TRACK_INPUT || override === 't
 let mic = null;     // { stream, track, ctx, an, buf }
 let opening = null;
 const VOICE = 0.06; // RMS above this is voice, not room noise (after noise suppression)
-const vad = { loud: false, quietSince: 0, onsetAt: 0 };
+const vad = { loud: false, quietSince: 0, onsetAt: 0, voiceMs: 0, lastAt: 0 };
 
 export function openMic() {
   if (mic?.track.readyState === 'live') return Promise.resolve(mic);
@@ -100,12 +100,20 @@ export function micLevel(now = performance.now()) {
   let sum = 0;
   for (let i = 0; i < mic.buf.length; i++) { const v = (mic.buf[i] - 128) / 128; sum += v * v; }
   const rms = Math.sqrt(sum / mic.buf.length);
+  const dt = vad.lastAt ? Math.min(100, now - vad.lastAt) : 0;
+  vad.lastAt = now;
+  if (rms >= VOICE) vad.voiceMs += dt;
   if (rms >= VOICE) {
     if (!vad.loud && now - vad.quietSince > 500) vad.onsetAt = now;
     vad.loud = true;
   } else if (vad.loud) { vad.loud = false; vad.quietSince = now; }
   return Math.min(1, rms * 5);
 }
+
+// How long the cleaned mic has heard a voice, in all (ms). Compared with what
+// the recogniser returns, it tells "talking but not understood" (noise) from
+// silence. Stays 0 with no cleaned stream (phones).
+export const voiceMs = () => vad.voiceMs;
 
 // When did the current stretch of speech begin? Read once, by the first result.
 export function takeVoiceOnset() {

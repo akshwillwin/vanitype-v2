@@ -5,7 +5,7 @@ import { DICT, GLOBAL_ALTS } from './data/dictionary.js';
 import { STOPWORDS, isLatin, syllabify, tokenize, wordCount } from './lib/text.js';
 import { Aligner } from './lib/aligner.js';
 import { Recognizer, installLocal, localStatus, micErrorMessage, preferLocal, speechSupported } from './lib/recognizer.js';
-import { ANDROID, IOS, bluetoothMicInUse, closeMic, micTrack, openMic, takeVoiceOnset, wantMic, wantTrackInput } from './lib/mic.js';
+import { ANDROID, IOS, bluetoothMicInUse, closeMic, micTrack, openMic, takeVoiceOnset, voiceMs, wantMic, wantTrackInput } from './lib/mic.js';
 import { pickDemoStumbles, runDemo } from './lib/demo.js';
 import { canSpeak, cloudVoiceFor, getVoices, hasVoiceFor, isSpeaking, pickStudentVoice, primeCloud, primeSpeech, softBuzz, softChime, speak, stopSpeaking, unlockAudio } from './lib/audio.js';
 import { LANGS, SR_LANG, langName } from './lib/i18n.js';
@@ -135,6 +135,9 @@ export default function App() {
   const [btMic, setBtMic] = useState(false);
   const [btTipHidden, setBtTipHidden] = useState(() => { try { return sessionStorage.getItem('vanitype.btTipHidden') === '1'; } catch { return false; } });
   const checkMic = () => bluetoothMicInUse().then((bt) => { if (bt !== null) setBtMic(bt); });
+  // talking (or waiting) but no words come back: too noisy to make them out
+  const [cantHear, setCantHear] = useState(false);
+  const heardWords = (s) => { s.voiceAt = voiceMs(); s.unheardStalls = 0; setCantHear(false); };
   const [result, setResult] = useState(null);
   const [panel, setPanel] = useState(null);
   const [importer, setImporter] = useState(false);
@@ -197,7 +200,8 @@ export default function App() {
     if (!demo && !speechSupported) { setMicError(micErrorMessage('unsupported')); return; }
     stopAll();
     const now = Date.now();
-    const s = { al: new Aligner(tokens, { strictness: settings.strictness, now, quietMisreads: IOS && !demo }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false };
+    const s = { al: new Aligner(tokens, { strictness: settings.strictness, now, quietMisreads: IOS && !demo }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false, voiceAt: voiceMs(), unheardStalls: 0, cloudTried: false };
+    setCantHear(false);
     S.current = s;
     setHint(null); setPreview(0); setHeard({ final: '', interim: '' }); setResult(null);
     setPhase('reading');
@@ -269,7 +273,7 @@ export default function App() {
     }
     const now = Date.now();
     const t0 = performance.now();
-    if (words.length) { if (!s.first) s.first = now; s.interimAt = now; levelRef.current = Math.max(levelRef.current, 0.75); if (DEBUG) sample(s, 'voiceToWords', takeVoiceOnset(), t0); }
+    if (words.length) { if (!s.first) s.first = now; s.interimAt = now; heardWords(s); levelRef.current = Math.max(levelRef.current, 0.75); if (DEBUG) sample(s, 'voiceToWords', takeVoiceOnset(), t0); }
     s.interimActive = words.length > 0;
     const r = s.al.interim(words, now, alts);
     setPreview(r.preview);
@@ -286,6 +290,7 @@ export default function App() {
     const t0 = performance.now();
     if (DEBUG) sample(s, 'voiceToWords', takeVoiceOnset(), t0);
     if (!s.first) s.first = now - words.length * 380;
+    if (words.length) heardWords(s);
     s.interimActive = false;
     levelRef.current = 0.9;
     const evs = s.al.final(words, now, alts);
@@ -318,6 +323,7 @@ export default function App() {
     s.hintMuted = true; // ignore leftover words until the coach has said the word
     setLiveErr(null); setPreview(0);
     s.hintAt = now;
+    if (ev.reason === 'stalled') s.unheardStalls = (s.unheardStalls || 0) + 1;
     s.marks.push(activeSec(s, now));
     const tok = tokens[ev.index];
     setHint({ ...ev, attempts: 0, ready: false, word: clean(tok.display) });
@@ -376,7 +382,24 @@ export default function App() {
     const now = Date.now();
     if (s.al.mode === 'read') {
       const interimActive = s.interimActive && now - (s.interimAt || 0) < 1500;
-      const ev = s.al.tick(now, { stallMs: settings.stallSec * 1000, interimActive });
+      let stallMs = settings.stallSec * 1000;
+      if (!s.demo) {
+        // The mic hears a voice, the recogniser returns no words (a noisy bus
+        // or classroom): try the cloud engine once, then say so. Never march a
+        // "stalled" card over word after word that is being read unheard.
+        const unheardVoice = voiceMs() - s.voiceAt;
+        if (unheardVoice >= 4000) {
+          if (!s.cloudTried) {
+            s.cloudTried = true;
+            s.cloudFrom = recRef.current?.useCloud() ? voiceMs() : -Infinity; // already on cloud: say so now
+          } else if (voiceMs() - Math.max(s.voiceAt, s.cloudFrom) >= 4000 && !cantHear) setCantHear(true);
+        }
+        if (unheardVoice >= 1500 || s.unheardStalls >= 1) {
+          if (s.unheardStalls >= 1 && now - s.al.lastProgress >= stallMs && !cantHear) setCantHear(true);
+          stallMs = 0;
+        }
+      }
+      const ev = s.al.tick(now, { stallMs, interimActive });
       if (ev) { H.current.handle([ev]); force(); }
     }
     const a = activeSec(s, now);
@@ -635,6 +658,17 @@ export default function App() {
               {micError || (!speechSupported ? micErrorMessage('unsupported') : EMBEDDED ? 'You are viewing an embedded preview, which blocks the microphone. Demo Mode is on. Open the deployed site for live voice reading.' : offline ? 'You are offline. The library, Demo Mode, hints, class records and progress all still work. Live listening needs a connection on most phones, so turn on Demo Mode or reconnect.' : 'You opened VaniType straight from a file, so Chrome cannot remember the microphone permission and may ask again during a session. For smooth reading, put it online: drag the file onto app.netlify.com/drop (about a minute) and open that https link.')}
             </span>
             {!demoOn && <button onClick={() => setDemoOn(true)} className="pill text-amber"><Wand2 size={14} />turn on demo mode</button>}
+          </div>
+        </div>
+      )}
+
+      {cantHear && phase === 'reading' && !demoOn && (
+        <div className="mx-auto mt-4 w-full max-w-6xl px-4 sm:px-8" role="status" aria-label="Cannot hear the words">
+          <div className="flex items-start gap-3 border border-ochre/50 bg-ochre/5 px-4 py-2.5 text-[13px] text-text">
+            <Mic size={16} className="mt-0.5 shrink-0 text-ochre" />
+            <span className="min-w-0 flex-1">
+              I can't make out the words right now. If it is noisy here, sit closer to the microphone or move somewhere quieter. Your place is kept: carry on reading.
+            </span>
           </div>
         </div>
       )}

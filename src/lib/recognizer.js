@@ -240,6 +240,7 @@ export class Recognizer {
       push(this.diag.errors, code, 10);
       // Fall back instead of failing; onend restarts the session at once.
       const fallback = (what) => { push(this.diag.fallbacks, what, 10); this.retryNow = true; };
+      if (code === 'network' && this.noiseCloud && !this.local) { this.local = true; this.noiseCloud = false; fallback('on-device'); return; }
       if (code === 'language-not-supported' && this.local) { this.local = false; localState.set(this.lang, 'downloadable'); fallback('cloud'); return; }
       if (code === 'phrases-not-supported' && this.phrases) { this.phrases = null; fallback('no-phrases'); return; }
       if (code === 'audio-capture' && this.track && this.usedTrack) { this.track = null; fallback('raw-mic'); return; }
@@ -326,6 +327,18 @@ export class Recognizer {
     if (!this.want) return;
     this.paused = false;
     this._spawn();
+  }
+
+  // On-device recognition that hears a voice but returns no words (a noisy
+  // room): switch this session to the cloud engine, which copes far better.
+  useCloud(reason = 'cloud-noise') {
+    if (!this.local || (typeof navigator !== 'undefined' && navigator.onLine === false)) return false;
+    this.local = false;
+    this.noiseCloud = true; // a network failure goes back to on-device (see onerror)
+    push(this.diag.fallbacks, reason, 10);
+    const r = this.rec;
+    if (r && this.active) { this.retryNow = true; try { r.abort(); } catch { /* ignore */ } }
+    return true;
   }
 
   _feed(on) {

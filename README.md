@@ -152,6 +152,11 @@ back to itself).
   the coach and the quiz speak through Google Translate's speech link instead. That link is unofficial and
   undocumented: it needs internet, sends the text being spoken to Google, and may be rate-limited or changed.
   After a few failures in a row the app stops using it and reads on in silence.
+- Noisy rooms (a bus, a busy classroom) can leave the recogniser returning almost no words. When the
+  laptop mic hears a voice for a while and no words come back, VaniType switches that reading from
+  on-device to cloud recognition (when online), and if that does not help, says it cannot make out the
+  words instead of opening a "stalled" card on word after word. The laptop's built-in mic, close to the
+  reader, works best.
 - The fluency bands are indicative: NIPUN goals are set for grade-level text in the child's own language.
 - Class records live on one device; there is no sync between a school's phones yet.
 - Generated chapter questions are fill-the-gap only, and their quality depends on the chapter text.
