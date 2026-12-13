@@ -416,6 +416,13 @@ export default function App() {
     const s = S.current;
     if (!s || s.ended) return;
     const now = Date.now();
+    // ?fast: the on-device engine keeps hearing words that are clearly not
+    // what was read ("religious" for "villages"): switch to the cloud engine,
+    // which hears Indian-accented English better, for the rest of the reading.
+    if (FAST && !s.demo && !s.cloudTried && recRef.current?.local) {
+      const misheard = s.al.log.filter((e) => e.type === 'unclear' || (e.type === 'stumble' && e.heard)).length;
+      if (misheard >= 2 && recRef.current.useCloud('cloud-accuracy')) { s.cloudTried = true; s.cloudFrom = voiceMs(); }
+    }
     if (s.al.mode === 'read') {
       const interimActive = s.interimActive && now - (s.interimAt || 0) < 1500;
       let stallMs = settings.stallSec * 1000;
