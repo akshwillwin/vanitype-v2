@@ -129,5 +129,32 @@ const d1 = drift(true, ['in a typical indian village most families', 'on their l
 const red1 = toks.map((x, i) => (d1.a.status[i] === 'skipped' ? x.norm : null)).filter(Boolean);
 check('first session with ?fast: no card, nothing red but the word heard as another ("crops")', d1.cards.length === 0 && red1.every((w) => w === 'crops'), JSON.stringify(red1) + JSON.stringify(d1.cards));
 
+// Fourth session: "yellow" said on purpose for "green". One word that sounds
+// nothing like the word, right after a word heard exactly, with the next word
+// lining up, turns red. "room" for "through" in the drifting session, with
+// nothing after it that fits, stays green (checked above).
+const plants = PASSAGES.find((x) => /Green plants are the only living/.test(x.text));
+const ptoks = build(plants);
+function plant(finals) {
+  const a = new Aligner(ptoks, { strictness: 'standard', quietMisreads: true, steady: true });
+  let t = 1000;
+  for (const f of finals) {
+    const ws = f.split(' ');
+    for (let k = 1; k <= ws.length; k++) { t += 300; const r = a.interim(ws.slice(0, k), t); r.events.filter((e) => e.type === 'stumble').forEach(() => a.skip(t)); for (let z = 0; z < 3; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev?.type === 'stumble') a.skip(t); } }
+    t += 400; a.final(ws, t).filter((e) => e.type === 'stumble').forEach(() => a.skip(t));
+    for (let z = 0; z < 15; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev?.type === 'stumble') a.skip(t); }
+  }
+  return a;
+}
+const gi = ptoks.findIndex((x, i) => x.norm === 'green' && i > 0);
+const leadP = 'green plants are the only living things that can make their own food this process is called photosynthesis the leaves contain';
+const p1 = plant([leadP, 'a yellow pigment called chlorophyll which traps energy']);
+check('"yellow" for "green" is flagged red', p1.status[gi] === 'skipped', p1.status[gi]);
+const p2 = plant([leadP, 'a green pigment called chlorophyll which traps energy']);
+check('"green" read right stays green', p2.status[gi] === 'correct');
+const p3 = plant(['the only 11 things that can make their own food', 'this process is called photosynthesis', 'the sleeves contain', 'a yellow pikmin called', 'the shaft energy from sunshine']);
+const red5 = [...new Set(p3.log.filter((e) => e.type === 'unclear').map((e) => ptoks[e.index].norm))];
+check('his session: "green" is the only word flagged as misread', p3.status[gi] === 'skipped' && red5.join() === 'green', JSON.stringify(red5));
+
 console.log(fails ? `\n${fails} FAILED (fast gap)` : '\nALL FAST GAP PASS');
 process.exitCode = fails ? 1 : 0;

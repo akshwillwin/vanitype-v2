@@ -326,6 +326,9 @@ export class Aligner {
 
   // an ordinary word read as a different word: red, in the report, no card
   misread(j, heard, now) {
+    // wait for the next word to line up before calling it ("on the living room",
+    // with nothing after it that fits, is the recogniser drifting)
+    if (this.quietMisreads && this.steady && this.clearSwap(j, heard)) this.swap = { index: j, heard };
     if (this.quietMisreads) { this.mark(j, 'correct', heard); this.log.push({ t: now, type: 'misheard', index: j, heard }); return; }
     this.mark(j, 'skipped', heard);
     this.log.push({ t: now, type: 'unclear', index: j, heard });
@@ -477,6 +480,16 @@ export class Aligner {
   mark(i, st, heard = null) {
     this.status[i] = st;
     if (heard) this.heard[i] = heard;
+    if (this.swap && i === this.swap.index + 1 && st === 'correct' && heard && this.heardLike(this.tokens[i], heard)) this.confirmSwap();
+  }
+
+  // the word after a clear swap lined up: the swap was a real misread
+  confirmSwap() {
+    const { index, heard } = this.swap;
+    this.swap = null;
+    if (this.status[index] !== 'correct' || this.heard[index] !== heard) return;
+    this.status[index] = 'skipped';
+    this.log.push({ t: this.lastHeard || Date.now(), type: 'unclear', index, heard });
   }
 
   advance(now) {
@@ -487,6 +500,7 @@ export class Aligner {
   }
 
   stumble(index, reason, heard, now, events) {
+    if (this.swap && index === this.swap.index + 1) this.confirmSwap(); // the reader went on to the next word
     this.utt = null;
     this.liveErr = null;
     this.mode = 'hint';
@@ -863,12 +877,23 @@ export class Aligner {
     if (alternatives?.length > 1) rawWords = this.choose(alternatives);
     const ws = rawWords.filter((w) => w && !FILLERS.has(w));
     const from = this.mode === 'read' ? Math.min(this.cursor, this.utt ? this.utt.start : this.cursor) : -1;
+    this.lastConfidence = alternatives?.confidence ?? null;
     const out = this.finalWords(ws, now);
     if (from >= 0 && this.steady) {
       this.lastFinal = { from, confidence: alternatives?.confidence ?? null };
       this.confirmMisreads(from, this.cursor, this.lastFinal.confidence, now);
     }
     return out;
+  }
+
+  // ?fast: one word read as a clearly different word ("yellow" for "green"),
+  // right after a word heard exactly: a real misread, even with quiet misreads.
+  // A sound-alike ("teeth" for "streets") is most likely the recogniser guessing.
+  clearSwap(j, w) {
+    const t = this.tokens[j], prev = this.tokens[j - 1], hp = this.heard[j - 1];
+    if (!w || !prev || !hp || /\d/.test(w) || w.length < 3 || STOPWORDS.has(w) || t.isStop || t.isDict || t.isName) return false;
+    if (this.lastConfidence != null && this.lastConfidence < MISREAD_CONFIDENCE) return false;
+    return (this.exact(prev, hp) || this.strong(prev, hp)) && !this.heardLike(t, w);
   }
 
   // ?fast's steady mode lets an ordinary word heard as a different word pass:
@@ -891,7 +916,13 @@ export class Aligner {
       const prev = this.tokens[j - 1];
       if (!this.heard[j - 1] || !(this.exact(prev, this.heard[j - 1]) || this.strong(prev, this.heard[j - 1]))) continue;
       let k = j; while (k < to && loose(k)) k++;
-      if (k - j < 2) { j = k; continue; }
+      if (k - j < 2) {
+        // one word on its own: red only when it sounds nothing like the word
+        // ("yellow" for "green") and the next word lined up too; a sound-alike
+        // ("teeth" for "streets") is most likely the recogniser guessing
+        const t = this.tokens[j], w = this.heard[j];
+        if (!(w.length >= 3 && !STOPWORDS.has(w) && !this.heardLike(t, w) && this.heard[j + 1])) { j = k; continue; }
+      }
       for (let m = j; m < k; m++) {
         this.status[m] = 'skipped';
         this.log.push({ t: now, type: 'unclear', index: m, heard: this.heard[m] });
