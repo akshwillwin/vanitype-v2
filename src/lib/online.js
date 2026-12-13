@@ -37,7 +37,9 @@ export async function translateWord(word, lang) {
   if (cache.has(k)) return cache.get(k);
   const data = await getJSON(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(word)}&langpair=en|${lang}`);
   const txt = data?.responseData?.translatedText;
-  const out = txt && txt.toLowerCase() !== word.toLowerCase() && !/MYMEMORY|INVALID|QUERY LENGTH/i.test(txt) ? txt : null;
+  const match = Number(data?.responseData?.match);
+  // a weak match is a guess from someone else's translation memory: show none
+  const out = txt && txt.toLowerCase() !== word.toLowerCase() && !/MYMEMORY|INVALID|QUERY LENGTH/i.test(txt) && !(match >= 0 && match < 0.5) ? txt : null;
   cache.set(k, out);
   return out;
 }

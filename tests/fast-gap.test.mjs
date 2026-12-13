@@ -129,5 +129,101 @@ const d1 = drift(true, ['in a typical indian village most families', 'on their l
 const red1 = toks.map((x, i) => (d1.a.status[i] === 'skipped' ? x.norm : null)).filter(Boolean);
 check('first session with ?fast: no card, nothing red but the word heard as another ("crops")', d1.cards.length === 0 && red1.every((w) => w === 'crops'), JSON.stringify(red1) + JSON.stringify(d1.cards));
 
+// Fourth session: "yellow" said on purpose for "green". One word that sounds
+// nothing like the word, right after a word heard exactly, with the next word
+// lining up, turns red. "room" for "through" in the drifting session, with
+// nothing after it that fits, stays green (checked above).
+const plants = PASSAGES.find((x) => /Green plants are the only living/.test(x.text));
+const ptoks = build(plants);
+function plant(finals) {
+  const a = new Aligner(ptoks, { strictness: 'standard', quietMisreads: true, steady: true });
+  let t = 1000;
+  for (const f of finals) {
+    const ws = f.split(' ');
+    for (let k = 1; k <= ws.length; k++) { t += 300; const r = a.interim(ws.slice(0, k), t); r.events.filter((e) => e.type === 'stumble').forEach(() => a.skip(t)); for (let z = 0; z < 3; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev?.type === 'stumble') a.skip(t); } }
+    t += 400; a.final(ws, t).filter((e) => e.type === 'stumble').forEach(() => a.skip(t));
+    for (let z = 0; z < 15; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev?.type === 'stumble') a.skip(t); }
+  }
+  return a;
+}
+const gi = ptoks.findIndex((x, i) => x.norm === 'green' && i > 0);
+const leadP = 'green plants are the only living things that can make their own food this process is called photosynthesis the leaves contain';
+const p1 = plant([leadP, 'a yellow pigment called chlorophyll which traps energy']);
+check('"yellow" for "green" is flagged red', p1.status[gi] === 'skipped', p1.status[gi]);
+const p2 = plant([leadP, 'a green pigment called chlorophyll which traps energy']);
+check('"green" read right stays green', p2.status[gi] === 'correct');
+const p3 = plant(['the only 11 things that can make their own food', 'this process is called photosynthesis', 'the sleeves contain', 'a yellow pikmin called', 'the shaft energy from sunshine']);
+const red5 = [...new Set(p3.log.filter((e) => e.type === 'unclear').map((e) => ptoks[e.index].norm))];
+check('his session: "green" is the only word flagged as misread', p3.status[gi] === 'skipped' && red5.join() === 'green', JSON.stringify(red5));
+
+// Fifth session (Meena's kite): Google heard "breeze" as "beast", then
+// "freeze". ?fast lets a tricky word heard as a near-sounding word pass and
+// waits for the final before opening a card; a clearly different word ("tree"
+// for "terrace") still opens the correction.
+const kite = PASSAGES.find((x) => x.id === 'c2-kite');
+const ktoks = build(kite);
+function kiteRun(steps) {
+  const a = new Aligner(ktoks, { strictness: 'standard', quietMisreads: true, steady: true });
+  let t = 1000; const cards = [];
+  const take = (evs) => evs.filter((e) => e.type === 'stumble').forEach((e) => { cards.push(ktoks[e.index].norm); a.skip(t); });
+  for (const [interims, fin] of steps) {
+    for (const iw of interims) { t += 300; take(a.interim(iw.split(' '), t).events); for (let z = 0; z < 3; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); } }
+    t += 400; take(a.final(fin.split(' '), t));
+    for (let z = 0; z < 15; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); }
+  }
+  return { a, cards };
+}
+const kat = (w) => ktoks.findIndex((x) => x.norm === w);
+const k1 = kiteRun([
+  [[], 'meena had a small red kite'],
+  [[], 'every evening she ran up to the terrace with her brother arjun'],
+  [[], 'the wind was gentle so the kite flew slowly at first'],
+  [['then a strong beast'], 'then a strong freeze came and the kite climbed high above the coconut trees'],
+]);
+check('kite: "beast" then "freeze" for "breeze" opens no card', k1.cards.length === 0 && k1.a.status[kat('breeze')] === 'correct', JSON.stringify(k1.cards) + k1.a.status[kat('breeze')]);
+check('kite: "terrace" heard right stays green', k1.a.status[kat('terrace')] === 'correct');
+const k3 = kiteRun([[[], 'meena had a small red kite'], [[], 'every evening she ran up to the terrace with her brother arjun'], [[], 'the wind was gentle so the kite flows at first']]);
+check('kite: "flows at first" (Google dropped "slowly") turns nothing red', !k3.a.log.some((e) => e.type === 'unclear'), JSON.stringify(k3.a.log.filter((e) => e.type === 'unclear').map((e) => ktoks[e.index].norm)));
+const k2 = kiteRun([[[], 'meena had a small red kite'], [[], 'every evening she ran up to the tree with her brother arjun']]);
+check('kite: "tree" for "terrace" still opens the correction', k2.cards.includes('terrace'), JSON.stringify(k2.cards));
+
+// Water session (13 Dec): Google heard much of the passage wrong, then
+// "just didnt guess" for "waste water" and "okay". While the mic still heard a
+// voice a catch-up allowance opened, and once it went quiet the allowance
+// carried the pointer over the unread last sentence and opened the quiz.
+// With hearEnd the quiz waits until the last sentence is really heard.
+const water = PASSAGES.find((x) => x.id === 'c3-water');
+const wtoks = build(water);
+function waterRun(hearEnd, extra = []) {
+  const a = new Aligner(wtoks, { strictness: 'standard', quietMisreads: true, steady: true, hearEnd });
+  let t = 1000, wordsAt = t, done = false, reopened = 0;
+  const end = () => { if (!a.done) return; if (a.reopenEnd(t)) reopened++; else done = true; };
+  const take = (evs) => { evs.filter((e) => e.type === 'stumble').forEach(() => a.skip(t)); end(); };
+  const tick = (talking, stallMs) => {
+    if (talking && !a.gap && t - wordsAt > 1500) a.noteGap(1, t, { max: 12, end: false, since: wordsAt });
+    const ev = a.tick(t, { stallMs }); if (ev) take([ev]); end();
+  };
+  const phrases = ['water reaches our homes from many places in', 'villages families often collect water', 'from wells ponds and hand pumps', 'in cities water travels through long pipes from rivers and', 'reservoirs before we drink it water must be clean', 'dirty water can carry germs that make us sick', 'so many homes boil water or use a filter to make it safe', 'rainwater is precious too', 'some schools collect rainwater from their roofs and store it in tanks', 'we should never just didnt guess', 'okay', ...extra];
+  for (const ph of phrases) {
+    if (done) break;
+    const ws = ph.split(' ');
+    for (let k = 1; k <= ws.length; k++) { t += 300; wordsAt = t; take(a.interim(ws.slice(0, k), t).events); tick(true, 0); }
+    t += 400; wordsAt = t; take(a.final(ws, t));
+    for (let z = 0; z < 25; z++) { t += 100; tick(true, 0); }   // still talking, nothing recognised
+    for (let z = 0; z < 120; z++) { t += 100; tick(false, 9000); } // then quiet
+  }
+  return { a, done, reopened };
+}
+const w0 = waterRun(false);
+check('water replay without hearEnd: quiz opens before the last sentence (the bug)', w0.done, `cursor ${w0.a.cursor}/${w0.a.n}`);
+const w1 = waterRun(true);
+check('water replay with hearEnd: no quiz before the last sentence is read', !w1.done && w1.a.cursor < w1.a.n, `done ${w1.done} cursor ${w1.a.cursor} ${wtoks[w1.a.cursor]?.norm}`);
+const w4 = waterRun(true, ['okay so what is this thing now i think we are done here right']);
+check('water replay: chatter after the passage never opens the quiz', !w4.done, `cursor ${w4.a.cursor}/${w4.a.n} reopened ${w4.reopened}`);
+const w2 = waterRun(true, ['we should never waste water because every drop we save today helps someone tomorrow']);
+check('water replay: reading the last sentence then opens the quiz', w2.done, `cursor ${w2.a.cursor}/${w2.a.n}`);
+const w3 = waterRun(true, ['because every drop we save', 'today helps someone tomorrow']);
+check('water replay: last sentence heard in two parts still opens the quiz', w3.done, `cursor ${w3.a.cursor}/${w3.a.n}`);
+
 console.log(fails ? `\n${fails} FAILED (fast gap)` : '\nALL FAST GAP PASS');
 process.exitCode = fails ? 1 : 0;

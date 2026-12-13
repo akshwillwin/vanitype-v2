@@ -48,7 +48,7 @@ const REPEAT_WORDS = new Set(['repeat', 'again', 'replay', 'phirse', 'dobara', '
 const len = (s) => Array.from(s).length;
 
 export class Aligner {
-  constructor(tokens, { strictness = 'standard', now = Date.now(), quietMisreads = false, steady = false } = {}) {
+  constructor(tokens, { strictness = 'standard', now = Date.now(), quietMisreads = false, steady = false, hearEnd = false } = {}) {
     this.tokens = tokens;
     this.n = tokens.length;
     this.status = new Array(this.n).fill('pending');
@@ -76,6 +76,10 @@ export class Aligner {
     // ordinary word that never lines up waits for the reading to line up again
     // further on instead of opening a card. Tricky words still get their card.
     this.steady = !!steady && this.forgiving;
+    // The reading ends only once the last sentence was really heard: never
+    // because an unheard gap or misheard words carried the pointer to the end
+    // (?fast on a demo laptop, where the quiz opening early is the worst case).
+    this.hearEnd = !!hearEnd;
     this.log = [];
     this.utt = null; // token range committed from the current live utterance
     this.liveErr = null; // a wrong word seen in the live transcript, not yet confirmed
@@ -133,6 +137,39 @@ export class Aligner {
   get ahead() { return this.gap ? Math.max(LOOKAHEAD, this.gap.words + 1) : LOOKAHEAD; }
 
   get done() { return this.cursor >= this.n; }
+
+  // first token of the passage's last sentence
+  lastSentenceStart() {
+    for (let j = this.n - 1; j > 0; j--) if (/[.!?।"”]$/.test(this.tokens[j - 1].display)) return j;
+    return 0;
+  }
+
+  // was any word of the last sentence really heard (not stepped over in a gap,
+  // not a misheard guess)?
+  endHeard() {
+    for (let j = this.lastSentenceStart(); j < this.n; j++) {
+      const t = this.tokens[j], w = this.heard[j];
+      if (!w || this.inGap[j] || this.status[j] !== 'correct' || t.isStop) continue;
+      if (this.exact(t, w) || this.heardLike(t, w)) return true;
+    }
+    return false;
+  }
+
+  // hearEnd: the pointer reached the end but the last sentence was never heard.
+  // Put the pointer back at the start of that sentence and keep listening.
+  // Returns true when it did.
+  reopenEnd(now = Date.now()) {
+    if (!this.hearEnd || !this.done || this.endHeard()) return false;
+    const k = this.lastSentenceStart();
+    for (let j = k; j < this.n; j++) { this.status[j] = 'pending'; this.heard[j] = null; this.inGap[j] = false; }
+    this.cursor = k;
+    this.mode = 'read';
+    this.hint = null; this.pending = null; this.liveErr = null; this.gap = null; this.utt = null; this.carry = null;
+    if (this.swap && this.swap.index >= k) this.swap = null;
+    this.lastProgress = now;
+    this.log.push({ t: now, type: 'reopened', index: k });
+    return true;
+  }
 
   // ── matching primitives ────────────────────────────────────────────────
   // Exact (or listed spelling / homophone) match on a word of 3+ letters.
@@ -299,9 +336,9 @@ export class Aligner {
       && this.heardLike({ norm: this.tokens.slice(this.cursor, this.cursor + step.tokens).map((t) => t.norm).join('') }, heard.join(''));
     for (let k = 0; k < step.tokens; k++) {
       const j = this.cursor;
-      if (this.tokens[j].isDict) return j;
       const h = heard[Math.min(k, step.words - 1)];
       const like = step.words === step.tokens ? this.heardLike(this.tokens[j], h) : heard.some((x) => this.heardLike(this.tokens[j], x));
+      if (this.tokens[j].isDict && !(this.steady && (joined || like) && h)) return j;
       if (joined || like) this.mark(j, 'correct', h);
       else this.misread(j, h, now);
       this.advance(now);
@@ -326,6 +363,9 @@ export class Aligner {
 
   // an ordinary word read as a different word: red, in the report, no card
   misread(j, heard, now) {
+    // wait for the next word to line up before calling it ("on the living room",
+    // with nothing after it that fits, is the recogniser drifting)
+    if (this.quietMisreads && this.steady && this.clearSwap(j, heard)) this.swap = { index: j, heard };
     if (this.quietMisreads) { this.mark(j, 'correct', heard); this.log.push({ t: now, type: 'misheard', index: j, heard }); return; }
     this.mark(j, 'skipped', heard);
     this.log.push({ t: now, type: 'unclear', index: j, heard });
@@ -477,6 +517,16 @@ export class Aligner {
   mark(i, st, heard = null) {
     this.status[i] = st;
     if (heard) this.heard[i] = heard;
+    if (this.swap && i === this.swap.index + 1 && st === 'correct' && heard && this.heardLike(this.tokens[i], heard)) this.confirmSwap();
+  }
+
+  // the word after a clear swap lined up: the swap was a real misread
+  confirmSwap() {
+    const { index, heard } = this.swap;
+    this.swap = null;
+    if (this.status[index] !== 'correct' || this.heard[index] !== heard) return;
+    this.status[index] = 'skipped';
+    this.log.push({ t: this.lastHeard || Date.now(), type: 'unclear', index, heard });
   }
 
   advance(now) {
@@ -487,6 +537,7 @@ export class Aligner {
   }
 
   stumble(index, reason, heard, now, events) {
+    if (this.swap && index === this.swap.index + 1) this.confirmSwap(); // the reader went on to the next word
     this.utt = null;
     this.liveErr = null;
     this.mode = 'hint';
@@ -513,6 +564,9 @@ export class Aligner {
     const cursor0 = this.cursor;
     this.settlePending(words, now);
     // resolve a mismatch that was left open at the end of the previous batch
+    if (this.pending && this.pending.index === this.cursor && this.passDict(this.tokens[this.cursor], this.pending.heard)) {
+      this.mark(this.cursor, 'correct', this.pending.heard); this.pending = null; this.advance(now);
+    }
     if (this.pending && this.pending.index === this.cursor) {
       const c = this.cursor;
       const w0 = words[0];
@@ -613,6 +667,7 @@ export class Aligner {
         }
         if (words.length - i <= 2) {
           // a tricky word that does not match and is not carried past: correct it now
+          if (this.passDict(t, w)) { this.mark(c, 'correct', w); this.advance(now); continue; }
           if (t.isDict) { this.stumble(c, this.attempt(t, w) ? 'mispronounced' : 'struggling', w, now, events); return events; }
           // an ordinary word with too few words after it to tell: wait for the
           // next ones, or a pause (which takes it as said)
@@ -622,6 +677,7 @@ export class Aligner {
       }
 
       if (this.attempt(t, w)) {
+        if (this.passDict(t, w)) { this.mark(c, 'correct', w); this.advance(now); continue; }
         if (this.steady && !t.isDict && i + 1 < words.length) { this.misread(c, w, now); this.advance(now); continue; }
         if (i + 1 < words.length || t.isDict) { this.stumble(c, 'mispronounced', w, now, events); return events; }
         this.pending = { index: c, heard: w, t: now }; // last word heard: wait a moment for more
@@ -790,7 +846,7 @@ export class Aligner {
         const step = this.resync(ws, i);
         if (step) {
           const tricky = this.stepOver(ws, i, step, now);
-          if (tricky >= 0) { this.stumble(tricky, 'mispronounced', w, now, out.events); return out; }
+          if (tricky >= 0) { if (this.steady) return out; this.stumble(tricky, 'mispronounced', w, now, out.events); return out; } // ?fast: the final decides
           i += step.words; out.committed += step.tokens; continue;
         }
       }
@@ -815,7 +871,7 @@ export class Aligner {
         const step = this.resync(ws, i);
         if (step) {
           const tricky = this.stepOver(ws, i, step, now);
-          if (tricky >= 0) { this.stumble(tricky, 'mispronounced', w, now, out.events); return out; }
+          if (tricky >= 0) { if (this.steady) return out; this.stumble(tricky, 'mispronounced', w, now, out.events); return out; } // ?fast: the final decides
           i += step.words; out.committed += step.tokens; continue;
         }
       }
@@ -845,7 +901,7 @@ export class Aligner {
       const tok = this.tokens[err.index];
       // an ordinary word may well be misheard: no red, no timer; only words that
       // keep failing to line up (three more, none fitting) open a correction
-      const soft = (this.forgiving && !tok.isDict) || tok.isStop;
+      const soft = (this.forgiving && !tok.isDict) || tok.isStop || this.steady;
       this.liveErr = { ...err, soft, since: same ? this.liveErr.since : now };
       if (!(this.steady && soft) && (newer >= (soft ? 3 : 2) || (!soft && now - this.liveErr.since >= 450))) {
         this.stumble(err.index, this.attempt(tok, err.heard) ? 'mispronounced' : 'struggling', err.heard, now, out.events);
@@ -863,12 +919,28 @@ export class Aligner {
     if (alternatives?.length > 1) rawWords = this.choose(alternatives);
     const ws = rawWords.filter((w) => w && !FILLERS.has(w));
     const from = this.mode === 'read' ? Math.min(this.cursor, this.utt ? this.utt.start : this.cursor) : -1;
+    this.lastConfidence = alternatives?.confidence ?? null;
     const out = this.finalWords(ws, now);
     if (from >= 0 && this.steady) {
       this.lastFinal = { from, confidence: alternatives?.confidence ?? null };
       this.confirmMisreads(from, this.cursor, this.lastFinal.confidence, now);
     }
     return out;
+  }
+
+  // ?fast: the online recogniser turns a tricky word said with an accent into a
+  // near-sounding word ("freeze" for "breeze", "pikmin" for "pigment"). Take it
+  // as said; only a clearly different word opens the correction.
+  passDict(t, w) { return this.steady && t.isDict && !!w && this.heardLike(t, w); }
+
+  // ?fast: one word read as a clearly different word ("yellow" for "green"),
+  // right after a word heard exactly: a real misread, even with quiet misreads.
+  // A sound-alike ("teeth" for "streets") is most likely the recogniser guessing.
+  clearSwap(j, w) {
+    const t = this.tokens[j], prev = this.tokens[j - 1], hp = this.heard[j - 1];
+    if (!w || !prev || !hp || /\d/.test(w) || w.length < 3 || STOPWORDS.has(w) || t.isStop || t.isDict || t.isName) return false;
+    if (this.lastConfidence != null && this.lastConfidence < MISREAD_CONFIDENCE) return false;
+    return (this.exact(prev, hp) || this.strong(prev, hp)) && !this.heardLike(t, w);
   }
 
   // ?fast's steady mode lets an ordinary word heard as a different word pass:
@@ -879,7 +951,8 @@ export class Aligner {
     if (confidence != null && confidence < MISREAD_CONFIDENCE) return;
     const loose = (j) => {
       const t = this.tokens[j], w = this.heard[j];
-      if (this.status[j] !== 'correct' || !w || /\d/.test(w) || t.isStop || t.isDict || t.isName) return false;
+      if (this.status[j] !== 'correct' || !w || /\d/.test(w) || STOPWORDS.has(w) || t.isStop || t.isDict || t.isName) return false;
+      if (this.tokens[j + 1]?.norm === w) return false; // a word dropped, the next one heard ("flows at first")
       if (this.exact(t, w) || this.strong(t, w)) return false;
       // a different ending of the same word ("farmer" for "farming") is the word
       const a = t.norm, b = w, k = Math.min(a.length, b.length);
@@ -891,7 +964,14 @@ export class Aligner {
       const prev = this.tokens[j - 1];
       if (!this.heard[j - 1] || !(this.exact(prev, this.heard[j - 1]) || this.strong(prev, this.heard[j - 1]))) continue;
       let k = j; while (k < to && loose(k)) k++;
-      if (k - j < 2) { j = k; continue; }
+      // one heard word spread over two passage words ("flows" for "flew slowly") counts once
+      if (new Set(this.heard.slice(j, k)).size < 2) {
+        // one word on its own: red only when it sounds nothing like the word
+        // ("yellow" for "green") and the next word lined up too; a sound-alike
+        // ("teeth" for "streets") is most likely the recogniser guessing
+        const t = this.tokens[j], w = this.heard[j];
+        if (!(w.length >= 3 && !STOPWORDS.has(w) && !this.heardLike(t, w) && this.heard[j + 1])) { j = k; continue; }
+      }
       for (let m = j; m < k; m++) {
         this.status[m] = 'skipped';
         this.log.push({ t: now, type: 'unclear', index: m, heard: this.heard[m] });
@@ -961,7 +1041,7 @@ export class Aligner {
     // the deaf gap swallowed the passage's last words and then the reader
     // stopped: they were read, so the reading is done
     // (only as many words as truly fit in the measured gap, no extra slack)
-    if (this.gap?.end && !interimActive && !this.liveErr && now - this.gap.at >= GAP_END_MS && this.n - this.cursor <= Math.max(1, Math.floor(this.gap.ms / GAP_MS_PER_WORD))) {
+    if (this.gap?.end && !this.hearEnd && !interimActive && !this.liveErr && now - this.gap.at >= GAP_END_MS && this.n - this.cursor <= Math.max(1, Math.floor(this.gap.ms / GAP_MS_PER_WORD))) {
       this.stepGap(this.n, now);
       return { type: 'done' };
     }
@@ -986,6 +1066,10 @@ export class Aligner {
         if (this.done) return { type: 'done' };
         return null;
       }
+      if (this.passDict(tok, p.heard) && p.index === this.cursor) {
+        this.pending = null; this.mark(p.index, 'correct', p.heard); this.advance(now);
+        return this.done ? { type: 'done' } : null;
+      }
       this.stumble(p.index, 'mispronounced', p.heard, now, events);
       return events[0];
     }
@@ -999,7 +1083,7 @@ export class Aligner {
     // in the time the card was open (plus the phrase Chrome dropped when the mic
     // came back): it was read while unheard. Do not march stall cards over it.
     const g = this.gap;
-    if (g?.since && this.n - c <= Math.min(g.max, Math.ceil((g.at - g.since) / GAP_MS_PER_WORD) + 1 + 4)) {
+    if (g?.since && !this.hearEnd && this.n - c <= Math.min(g.max, Math.ceil((g.at - g.since) / GAP_MS_PER_WORD) + 1 + 4)) {
       this.stepGap(this.n, now);
       return { type: 'done' };
     }

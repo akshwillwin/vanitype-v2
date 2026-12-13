@@ -247,7 +247,7 @@ export default function App() {
     if (FAST && !demo && warmRef.current?.key === warmKey(liveLang) && warmRef.current.rec.want) { warm = warmRef.current; warmRef.current = null; }
     stopAll(FAST && !demo);
     const now = Date.now();
-    const s = { al: new Aligner(tokens, { strictness: settings.strictness, now, quietMisreads: (IOS || FAST) && !demo, steady: FAST && !demo }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false, voiceAt: voiceMs(), unheardStalls: 0, cloudTried: false };
+    const s = { al: new Aligner(tokens, { strictness: settings.strictness, now, quietMisreads: (IOS || FAST) && !demo, steady: FAST && !demo, hearEnd: FAST && !demo }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false, voiceAt: voiceMs(), unheardStalls: 0, cloudTried: false };
     setCantHear(false);
     S.current = s;
     setHint(null); setPreview(0); setHeard({ final: '', interim: '' }); setResult(null);
@@ -384,7 +384,12 @@ export default function App() {
     softBuzz(settings.sound);
     if (!lookup(tok.norm)?.m && isLatin(tok.norm) && !online[tok.norm]) {
       const w = clean(tok.display).toLowerCase();
-      Promise.all([lookupEnglish(w), translateWord(w, hintLang)]).then(([en, native]) => {
+      // ?fast: translate the English meaning, not the bare word, which the free
+      // translator can get badly wrong ("held" as "sub-branch manager")
+      const both = FAST
+        ? lookupEnglish(w).then(async (en) => [en, en?.meaning ? await translateWord(en.meaning, hintLang) : null])
+        : Promise.all([lookupEnglish(w), translateWord(w, hintLang)]);
+      both.then(([en, native]) => {
         if (en || native) setOnline((o) => ({ ...o, [tok.norm]: { meaning: en?.meaning, ipa: en?.ipa, native, auto: true } }));
       });
     }
@@ -450,9 +455,10 @@ export default function App() {
         // the reader carries on. While the mic hears a voice, never open a
         // "stalled" card, and let the pointer catch up over the unheard words
         // (read, not skipped) as soon as words come back.
-        stallMs = Math.max(stallMs, 9000);
+        // no "stalled" card at all: on a demo laptop a pause is a pause, and the
+        // online recogniser's silences looked like stalls on words read aloud
+        stallMs = 0;
         const talking = sinceVoice() < 2000;
-        if (talking) stallMs = 0;
         const lastWords = s.wordsAt || s.t0;
         if (talking && s.first && !s.al.gap && now - lastWords > 1500) s.al.noteGap(1, now, { max: 12, end: false, since: lastWords });
       }
@@ -487,6 +493,10 @@ export default function App() {
     const s = S.current;
     if (!s || s.ended) return;
     const now = Date.now();
+    // ?fast: the pointer reached the end without the last sentence being heard
+    // (missed or misheard words carried it there): keep reading, no quiz yet.
+    // The finish button still ends the reading on purpose.
+    if (reason === 'done' && s.al.reopenEnd(now)) { H.current.closeHint(); force(); return; }
     if (s.hintAt) { s.hintMs += now - s.hintAt; s.hintAt = null; }
     s.ended = true;
     stopAll();
