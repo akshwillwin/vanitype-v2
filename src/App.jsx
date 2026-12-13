@@ -42,6 +42,14 @@ const fmt = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).pad
 // Names of people and places: capitalised mid-sentence, or known from the library.
 const KNOWN_NAMES = new Set(['meena', 'arjun', 'priya', 'ambedkar', 'robert', 'hooke', 'mahatma', 'gandhi', 'champaran', 'kheda', 'ahmedabad', 'kerala', 'india', 'indian', 'indians', 'mohenjodaro', 'harappan', 'earth', 'south', 'africa', 'ocean', 'great', 'bath', 'jawaharlal', 'nehru', 'isaac', 'newton', 'charles', 'darwin', 'rajasthan', 'punjab', 'gujarat']);
 
+// ?fast: a capitalised everyday word ("the Great Bath") is checked like any other
+// word, so "grey bar" is not waved through as a hard-to-hear name.
+const PLAIN_WORDS = (() => {
+  const set = new Set(['great', 'bath', 'south', 'ocean', 'earth']);
+  if (FAST) PASSAGES.forEach((p) => tokenize(p.text).forEach((t) => { if (/^[a-z]/.test(t.display.replace(/^[^\p{L}]+/u, ''))) set.add(t.norm); }));
+  return set;
+})();
+
 function buildTokens(p) {
   const toks = tokenize(p.text);
   return toks.map((tk, i) => {
@@ -51,7 +59,7 @@ function buildTokens(p) {
     const alts = [...(entry?.alt || []), ...(GLOBAL_ALTS[n] || [])].map((a) => a.replace(/[\s-]/g, ''));
     const word = tk.display.replace(/^[^\p{L}]+/u, '');
     const sentenceStart = i === 0 || /[.!?।:"“”]$/.test(toks[i - 1].display);
-    const isName = !entry && isLatin(n) && n !== 'i' && (KNOWN_NAMES.has(n) || (!sentenceStart && /^[A-Z]/.test(word) && !STOPWORDS.has(n)));
+    const isName = !entry && isLatin(n) && n !== 'i' && !(FAST && PLAIN_WORDS.has(n)) && (KNOWN_NAMES.has(n) || (!sentenceStart && /^[A-Z]/.test(word) && !STOPWORDS.has(n)));
     return { ...tk, isStop: STOPWORDS.has(n), isDict: !!entry, isName, tricky: !!entry || auto, alts };
   });
 }

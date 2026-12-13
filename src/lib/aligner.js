@@ -29,6 +29,7 @@ import { FILLERS, FUZZY_THRESHOLD, STOPWORDS, fuzzy, homophone, isLatin, numberT
 export const LOOKAHEAD = 5;  // tokens past the cursor searched for a skip
 export const LOOKBEHIND = 6; // tokens behind the cursor searched for a re-read
 const ALT_MARGIN = 0.5;      // a lower-ranked alternative must fit this much better
+const MISREAD_CONFIDENCE = 0.6; // below this a final is too unsure to call a word misread
 const GAP_MS_PER_WORD = 300; // a fast young reader: words that fit in a deaf gap
 const GAP_MAX_WORDS = 8;
 const GAP_END_MS = 1500;     // gap swallowed the passage's last words, then silence: done
@@ -861,6 +862,45 @@ export class Aligner {
   final(rawWords, now = Date.now(), alternatives = null) {
     if (alternatives?.length > 1) rawWords = this.choose(alternatives);
     const ws = rawWords.filter((w) => w && !FILLERS.has(w));
+    const from = this.mode === 'read' ? Math.min(this.cursor, this.utt ? this.utt.start : this.cursor) : -1;
+    const out = this.finalWords(ws, now);
+    if (from >= 0 && this.steady) {
+      this.lastFinal = { from, confidence: alternatives?.confidence ?? null };
+      this.confirmMisreads(from, this.cursor, this.lastFinal.confidence, now);
+    }
+    return out;
+  }
+
+  // ?fast's steady mode lets an ordinary word heard as a different word pass:
+  // one such word is most likely the online recogniser guessing. Two or more in
+  // a row, right after a word heard exactly, in a final the recogniser was sure
+  // of ("now called the gray bar" for "the Great Bath"), is a real misread: red.
+  confirmMisreads(from, to, confidence, now) {
+    if (confidence != null && confidence < MISREAD_CONFIDENCE) return;
+    const loose = (j) => {
+      const t = this.tokens[j], w = this.heard[j];
+      if (this.status[j] !== 'correct' || !w || /\d/.test(w) || t.isStop || t.isDict || t.isName) return false;
+      if (this.exact(t, w) || this.strong(t, w)) return false;
+      // a different ending of the same word ("farmer" for "farming") is the word
+      const a = t.norm, b = w, k = Math.min(a.length, b.length);
+      let p = 0; while (p < k && a[p] === b[p]) p++;
+      return p < 4;
+    };
+    for (let j = Math.max(1, from); j < to; j++) {
+      if (!loose(j) || loose(j - 1)) continue;
+      const prev = this.tokens[j - 1];
+      if (!this.heard[j - 1] || !(this.exact(prev, this.heard[j - 1]) || this.strong(prev, this.heard[j - 1]))) continue;
+      let k = j; while (k < to && loose(k)) k++;
+      if (k - j < 2) { j = k; continue; }
+      for (let m = j; m < k; m++) {
+        this.status[m] = 'skipped';
+        this.log.push({ t: now, type: 'unclear', index: m, heard: this.heard[m] });
+      }
+      j = k;
+    }
+  }
+
+  finalWords(ws, now) {
     let rest = ws, carry = null;
     if (this.mode === 'read') {
       const start = this.utt ? this.utt.start : this.uttStart(ws);
@@ -941,6 +981,8 @@ export class Aligner {
         this.pending = null;
         if (this.heardLike(tok, p.heard)) this.mark(p.index, 'correct', p.heard); else this.misread(p.index, p.heard, now);
         this.advance(now);
+        // the last word of a final, taken as said after the pause: it may end a misread run
+        if (this.steady && this.lastFinal) this.confirmMisreads(Math.max(this.lastFinal.from, p.index - 4), p.index + 1, this.lastFinal.confidence, now);
         if (this.done) return { type: 'done' };
         return null;
       }

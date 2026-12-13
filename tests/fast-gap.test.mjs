@@ -88,5 +88,46 @@ check('drift with ?fast: no card', d.cards.length === 0, JSON.stringify(d.cards)
 const d2 = drift(true, [...heard2.slice(0, 3), 'to grow crops a farmer needs four things', 'the first is land']);
 check('drift with ?fast: pointer lines up again on a later phrase', d2.cards.length === 0 && d2.a.cursor === at('land') + 1, `${JSON.stringify(d2.cards)} ${toks[d2.a.cursor]?.norm}`);
 
+// Third session: the reader said "grey bar" on purpose for "the Great Bath".
+// ?fast checks "Great Bath" as everyday words, not as a hard-to-hear name; two
+// words in a row heard as other words, right after a word heard exactly, in a
+// final the recogniser was sure of, are a real misread and turn red. One stray
+// word ("teeth" for "streets") stays green, and so does an unsure final.
+const harappan = PASSAGES.find((x) => /Harappan cities planned/.test(x.text));
+const htoks = build(harappan).map((t) => (['great', 'bath'].includes(t.norm) ? { ...t, isName: false } : t));
+const hat = (w, from = 0) => htoks.findIndex((x, i) => i >= from && x.norm === w);
+function bath(finals, conf) {
+  const a = new Aligner(htoks, { strictness: 'standard', quietMisreads: true, steady: true });
+  let t = 1000; const cards = [];
+  const take = (evs) => evs.filter((e) => e.type === 'stumble').forEach((e) => { cards.push(htoks[e.index].norm); a.skip(t); });
+  for (const f of finals) {
+    const ws = f.split(' ');
+    for (let k = 1; k <= ws.length; k++) { t += 300; take(a.interim(ws.slice(0, k), t).events); }
+    const alts = [{ words: ws, text: f }]; if (conf != null) alts.confidence = conf;
+    t += 400; take(a.final(ws, t, alts));
+    for (let z = 0; z < 15; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); }
+  }
+  return { a, cards };
+}
+const lead = 'more than four thousand years ago people in the harappan cities planned their towns with great care streets were laid out in a grid and many houses were built with baked bricks of the same size covered drains ran along the streets which shows how much these people valued cleanliness in mohenjodaro archaeologists found a large tank';
+const gb = hat('great', hat('tank'));
+const r1 = bath([lead, 'now call the gray bar'], 0.9);
+check('"grey bar" for "Great Bath" is flagged red', r1.a.status[gb] === 'skipped' && r1.a.status[gb + 1] === 'skipped', `${r1.a.status[gb]} ${r1.a.status[gb + 1]}`);
+check('"grey bar" opens no card', r1.cards.length === 0, JSON.stringify(r1.cards));
+const r2 = bath([lead, 'now called the great bath'], 0.9);
+check('"great bath" read right stays green', r2.a.status[gb] === 'correct' && r2.a.status[gb + 1] === 'correct');
+const r3 = bath([lead, 'now call the gray bar'], 0.4);
+check('an unsure final flags nothing', r3.a.status[gb] === 'correct' && r3.a.status[gb + 1] === 'correct');
+const r4 = bath(['more than 4000 years ago people in the harappan cities planned the towns with great care teeth were laid out in a grid'], 0.9);
+const red4 = htoks.map((x, i) => (r4.a.status[i] === 'skipped' ? x.norm : null)).filter(Boolean);
+check('one stray word ("teeth" for "streets") stays green', red4.length === 0 && r4.cards.length === 0, JSON.stringify(red4) + JSON.stringify(r4.cards));
+const d3 = drift(true, heard2);
+const red3 = toks.map((x, i) => (d3.a.status[i] === 'skipped' ? x.norm : null)).filter(Boolean);
+check('drifting session: nothing turns red', red3.length === 0, JSON.stringify(red3));
+
+const d1 = drift(true, ['in a typical indian village most families', 'on their living', 'through farming', 'to grow calves', 'crops', 'a farmer needs four things']);
+const red1 = toks.map((x, i) => (d1.a.status[i] === 'skipped' ? x.norm : null)).filter(Boolean);
+check('first session with ?fast: no card, nothing red but the word heard as another ("crops")', d1.cards.length === 0 && red1.every((w) => w === 'crops'), JSON.stringify(red1) + JSON.stringify(d1.cards));
+
 console.log(fails ? `\n${fails} FAILED (fast gap)` : '\nALL FAST GAP PASS');
 process.exitCode = fails ? 1 : 0;
