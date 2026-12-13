@@ -5,7 +5,7 @@ import { DICT, GLOBAL_ALTS } from './data/dictionary.js';
 import { STOPWORDS, isLatin, syllabify, tokenize, wordCount } from './lib/text.js';
 import { Aligner } from './lib/aligner.js';
 import { Recognizer, installLocal, localStatus, micErrorMessage, preferLocal, speechSupported } from './lib/recognizer.js';
-import { ANDROID, IOS, bluetoothMicInUse, closeMic, micTrack, openMic, takeVoiceOnset, voiceMs, wantMic, wantTrackInput } from './lib/mic.js';
+import { ANDROID, IOS, bluetoothMicInUse, closeMic, micTrack, openMic, sinceVoice, takeVoiceOnset, voiceMs, wantMic, wantTrackInput } from './lib/mic.js';
 import { pickDemoStumbles, runDemo } from './lib/demo.js';
 import { canSpeak, cloudVoiceFor, getVoices, hasVoiceFor, isSpeaking, pickStudentVoice, primeCloud, primeSpeech, softBuzz, softChime, speak, stopSpeaking, unlockAudio } from './lib/audio.js';
 import { LANGS, SR_LANG, langName } from './lib/i18n.js';
@@ -149,7 +149,7 @@ export default function App() {
   const checkMic = () => bluetoothMicInUse().then((bt) => { if (bt !== null) setBtMic(bt); });
   // talking (or waiting) but no words come back: too noisy to make them out
   const [cantHear, setCantHear] = useState(false);
-  const heardWords = (s) => { s.voiceAt = voiceMs(); s.unheardStalls = 0; setCantHear(false); };
+  const heardWords = (s) => { s.wordsAt = Date.now(); s.voiceAt = voiceMs(); s.unheardStalls = 0; setCantHear(false); };
   const [result, setResult] = useState(null);
   const [panel, setPanel] = useState(null);
   const [importer, setImporter] = useState(false);
@@ -434,8 +434,20 @@ export default function App() {
       if (misheard >= 2 && recRef.current.useCloud('cloud-accuracy')) { s.cloudTried = true; s.cloudFrom = voiceMs(); }
     }
     if (s.al.mode === 'read') {
-      const interimActive = s.interimActive && now - (s.interimAt || 0) < 1500;
+      // ?fast: words still waiting for the online recogniser's final count as live a little longer
+      const interimActive = s.interimActive && now - (s.interimAt || 0) < (FAST ? 4000 : 1500);
       let stallMs = settings.stallSec * 1000;
+      if (FAST && !s.demo) {
+        // The online recogniser sometimes returns nothing for a few seconds while
+        // the reader carries on. While the mic hears a voice, never open a
+        // "stalled" card, and let the pointer catch up over the unheard words
+        // (read, not skipped) as soon as words come back.
+        stallMs = Math.max(stallMs, 9000);
+        const talking = sinceVoice() < 2000;
+        if (talking) stallMs = 0;
+        const lastWords = s.wordsAt || s.t0;
+        if (talking && s.first && !s.al.gap && now - lastWords > 1500) s.al.noteGap(1, now, { max: 12, end: false, since: lastWords });
+      }
       if (!s.demo) {
         // The mic hears a voice, the recogniser returns no words (a noisy bus
         // or classroom): try the cloud engine once, then say so. Never march a

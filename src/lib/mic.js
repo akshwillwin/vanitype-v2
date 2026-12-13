@@ -115,6 +115,10 @@ export function micLevel(now = performance.now()) {
 // silence. Stays 0 with no cleaned stream (phones).
 export const voiceMs = () => vad.voiceMs;
 
+// How long since the cleaned mic last heard a voice (ms); Infinity if it never
+// has, or there is no stream (phones).
+export const sinceVoice = (now = performance.now()) => (vad.loud ? 0 : vad.quietSince ? now - vad.quietSince : Infinity);
+
 // When did the current stretch of speech begin? Read once, by the first result.
 export function takeVoiceOnset() {
   const t = vad.onsetAt;

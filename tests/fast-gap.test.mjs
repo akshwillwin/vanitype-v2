@@ -1,0 +1,69 @@
+// ?fast on a demo laptop: the online recogniser sometimes returns nothing for a
+// few seconds while the reader carries on, and hears some words as others
+// ("on" for "earn", "calves" for "crops"). Replays the words one real session
+// heard, with the gaps it had, through the engine the way ?fast drives it:
+// no "stalled" card while the mic hears a voice, and a catch-up allowance over
+// the unheard words. Requires zero cards and no unheard word marked skipped.
+import { Aligner } from '../src/lib/aligner.js';
+import { tokenize, STOPWORDS, isLatin } from '../src/lib/text.js';
+import { DICT, GLOBAL_ALTS } from '../src/data/dictionary.js';
+import { PASSAGES } from '../src/data/passages.js';
+
+let fails = 0;
+const check = (name, cond, extra = '') => { console.log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '  ' + extra)); if (!cond) fails++; };
+const build = (p) => { const tk = tokenize(p.text); return tk.map((t, i) => { const e = DICT[t.norm]; const word = t.display.replace(/^[^\p{L}]+/u, ''); const ss = i === 0 || /[.!?।:"“”]$/.test(tk[i - 1].display);
+  return { ...t, isStop: STOPWORDS.has(t.norm), isDict: !!e, tricky: !!e, alts: [...(e?.alt || []), ...(GLOBAL_ALTS[t.norm] || [])].map((a) => a.replace(/[\s-]/g, '')), isName: !e && isLatin(t.norm) && !ss && /^[A-Z]/.test(word) && !STOPWORDS.has(t.norm) }; }); };
+
+const p = PASSAGES.find((x) => /earn their living/.test(x.text));
+const toks = build(p);
+// what the recogniser returned, phrase by phrase; null = the reader read
+// these words aloud and nothing came back
+const session = [
+  'in a typical indian village most families',
+  null, // "earn"
+  'on their living', 'through farming', 'to grow calves', 'crops',
+  null, // "a farmer needs four things"
+  'the first is land which is limited',
+];
+const unheard = ['earn', 'a farmer needs four things'];
+
+function run(fast) {
+  const a = new Aligner(toks, { strictness: 'standard' });
+  let t = 1000, wordsAt = t, cards = [], u = 0;
+  const tick = (talking) => {
+    let stallMs = 6500;
+    if (fast) { stallMs = talking ? 0 : 9000; if (talking && !a.gap && t - wordsAt > 1500) a.noteGap(1, t, { max: 12, end: false, since: wordsAt }); }
+    const ev = a.tick(t, { stallMs });
+    if (ev?.type === 'stumble') { cards.push(toks[ev.index].norm); a.skip(t); }
+  };
+  for (const ph of session) {
+    if (ph === null) { // reading aloud, nothing recognised: ~400 ms a word
+      const n = unheard[u++].split(' ').length;
+      for (let k = 0; k < n * 4; k++) { t += 100; tick(true); }
+      t += 5000; tick(true); // and the recogniser stays silent a while longer
+      continue;
+    }
+    const ws = ph.split(' ');
+    for (let k = 1; k <= ws.length; k++) {
+      t += 300; wordsAt = t;
+      const r = a.interim(ws.slice(0, k), t);
+      r.events.filter((e) => e.type === 'stumble').forEach((e) => { cards.push(toks[e.index].norm); a.skip(t); });
+      tick(true);
+    }
+    t += 400; wordsAt = t;
+    a.final(ws, t).filter((e) => e.type === 'stumble').forEach((e) => { cards.push(toks[e.index].norm); a.skip(t); });
+  }
+  return { a, cards };
+}
+
+const before = run(false);
+check('replay without ?fast: the recogniser gaps open cards (the bug)', before.cards.length > 0, JSON.stringify(before.cards));
+const { a, cards } = run(true);
+check('replay with ?fast: no card', cards.length === 0, JSON.stringify(cards));
+const at = (w) => toks.findIndex((x) => x.norm === w);
+check('pointer caught up to the last word heard', a.cursor === at('limited') + 1, `${a.cursor} ${toks[a.cursor]?.norm}`);
+const bad = ['earn', 'farmer', 'needs', 'four', 'things'].filter((w) => a.status[at(w)] !== 'correct');
+check('unheard words counted as read, not skipped', bad.length === 0, JSON.stringify(bad.map((w) => `${w}:${a.status[at(w)]}`)));
+
+console.log(fails ? `\n${fails} FAILED (fast gap)` : '\nALL FAST GAP PASS');
+process.exitCode = fails ? 1 : 0;
