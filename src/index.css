@@ -64,6 +64,8 @@ body {
 
 /* passage words */
 .w { position: relative; transition: color .12s ease; }
+/* ?fast: words change colour the instant they are read, no fade */
+.fast .w { transition: none; }
 .w-pending { color: #857E73; }
 .w-correct { color: #1A1511; }
 /* the word being heard right now: an outline that moves with the voice */

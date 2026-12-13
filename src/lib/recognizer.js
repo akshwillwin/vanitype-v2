@@ -265,7 +265,7 @@ export class Recognizer {
       // A session that heard speech is working, however short (Android ends
       // one after every phrase); only empty quick ends mean a failing service.
       this.quickEnds = Date.now() - startedAt < 1500 && !heard ? this.quickEnds + 1 : 0;
-      if (this.quickEnds > 6) { this.want = false; this.onError?.('network'); this.onState?.('idle'); return; }
+      if (this.quickEnds > 6) { this.want = false; this.netDown = true; this.onError?.('network'); this.onState?.('idle'); return; }
       if (this.quickEnds <= 1) this._spawn();
       else setTimeout(() => this._spawn(), this.quickEnds * 250);
     };
@@ -311,6 +311,19 @@ export class Recognizer {
     if (t && !t.final && t.index === this.resultCount - 1) { this.from = t.index; this.cut = { index: t.index, words: t.words }; }
     else { this.from = this.resultCount; this.cut = null; }
     if (!this.active && this.want && !this.paused) this._spawn();
+  }
+
+  // Listen again after the tab comes back into view or the network returns
+  // (Chrome can end recognition in a hidden tab and gives up after repeated
+  // network failures). True when it was down for want of a network.
+  revive() {
+    if (!SpeechRec || this.paused) return false;
+    const wasDown = !!this.netDown;
+    if (wasDown) { this.netDown = false; this.want = true; }
+    if (!this.want) return false;
+    this.quickEnds = 0;
+    if (!this.rec && !this.active) this._spawn();
+    return wasDown;
   }
 
   // stop the session entirely (only when the mic must really be released)

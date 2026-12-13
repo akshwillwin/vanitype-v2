@@ -100,6 +100,10 @@ Keyboard: `space` start · `esc` stop · `tab`+`enter` restart · in a hint: `r`
   voice→words latency, update rate, restart gaps and the app's own time per update. "copy" puts it all on the
   clipboard for a bug report. Measured in Chromium, the app's own work per update is about 2 ms (about 12 ms with the CPU slowed 6×),
   so any lag you see comes from the recogniser.
+- **Low-latency mode (`?fast`).** With the mic already allowed, the Read screen opens the mic and starts the
+  recogniser (muted) before Start, so the first word is heard with no set-up wait; words light up with no colour
+  fade; listening resumes when the tab comes back into view or the network returns. Combine with `?debug`
+  (`?fast&debug#read`) to see the numbers.
 
 ## Live feedback while you read
 
