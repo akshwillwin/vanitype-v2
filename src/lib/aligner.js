@@ -47,7 +47,7 @@ const REPEAT_WORDS = new Set(['repeat', 'again', 'replay', 'phirse', 'dobara', '
 const len = (s) => Array.from(s).length;
 
 export class Aligner {
-  constructor(tokens, { strictness = 'standard', now = Date.now(), quietMisreads = false } = {}) {
+  constructor(tokens, { strictness = 'standard', now = Date.now(), quietMisreads = false, steady = false } = {}) {
     this.tokens = tokens;
     this.n = tokens.length;
     this.status = new Array(this.n).fill('pending');
@@ -71,6 +71,10 @@ export class Aligner {
     // an ordinary word heard as another word is not marked red. Tricky words
     // still get their card, and skipped words are still marked.
     this.quietMisreads = quietMisreads && this.forgiving;
+    // A demo laptop on an online recogniser that drifts (the ?fast link): an
+    // ordinary word that never lines up waits for the reading to line up again
+    // further on instead of opening a card. Tricky words still get their card.
+    this.steady = !!steady && this.forgiving;
     this.log = [];
     this.utt = null; // token range committed from the current live utterance
     this.liveErr = null; // a wrong word seen in the live transcript, not yet confirmed
@@ -617,6 +621,7 @@ export class Aligner {
       }
 
       if (this.attempt(t, w)) {
+        if (this.steady && !t.isDict && i + 1 < words.length) { this.misread(c, w, now); this.advance(now); continue; }
         if (i + 1 < words.length || t.isDict) { this.stumble(c, 'mispronounced', w, now, events); return events; }
         this.pending = { index: c, heard: w, t: now }; // last word heard: wait a moment for more
         continue;
@@ -628,6 +633,7 @@ export class Aligner {
         this.misread(c, w, now); this.advance(now); continue;
       }
       this.stray++;
+      if (this.stray >= 2 && this.steady && !t.isDict) { this.pending = { index: c, heard: w, t: now }; continue; }
       if (this.stray >= 2) { this.stumble(c, 'struggling', w, now, events); return events; }
     }
 
@@ -840,7 +846,7 @@ export class Aligner {
       // keep failing to line up (three more, none fitting) open a correction
       const soft = (this.forgiving && !tok.isDict) || tok.isStop;
       this.liveErr = { ...err, soft, since: same ? this.liveErr.since : now };
-      if (newer >= (soft ? 3 : 2) || (!soft && now - this.liveErr.since >= 450)) {
+      if (!(this.steady && soft) && (newer >= (soft ? 3 : 2) || (!soft && now - this.liveErr.since >= 450))) {
         this.stumble(err.index, this.attempt(tok, err.heard) ? 'mispronounced' : 'struggling', err.heard, now, out.events);
         return out;
       }
@@ -931,7 +937,7 @@ export class Aligner {
       // then silence ("fara…" for "faraway") is a child really stuck.
       const tok = this.tokens[p.index];
       const cutOff = p.heard && len(p.heard) >= 2 && len(p.heard) < len(tok.norm) * 0.75 && tok.norm.startsWith(p.heard);
-      if (this.forgiving && !tok.isDict && !cutOff && p.index === this.cursor) {
+      if (this.forgiving && !tok.isDict && (!cutOff || this.steady) && p.index === this.cursor) {
         this.pending = null;
         if (this.heardLike(tok, p.heard)) this.mark(p.index, 'correct', p.heard); else this.misread(p.index, p.heard, now);
         this.advance(now);

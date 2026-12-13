@@ -65,5 +65,28 @@ check('pointer caught up to the last word heard', a.cursor === at('limited') + 1
 const bad = ['earn', 'farmer', 'needs', 'four', 'things'].filter((w) => a.status[at(w)] !== 'correct');
 check('unheard words counted as read, not skipped', bad.length === 0, JSON.stringify(bad.map((w) => `${w}:${a.status[at(w)]}`)));
 
+// Second session: the online recogniser drifted badly ("most families on the
+// living room", "my medicines are over"). With ?fast's steady mode an ordinary
+// word that never lines up opens no card, and the pointer lines up again as
+// soon as a later phrase matches.
+function drift(steady, phrases) {
+  const a = new Aligner(toks, { strictness: 'standard', quietMisreads: steady, steady });
+  let t = 1000; const cards = [];
+  const take = (evs) => evs.filter((e) => e.type === 'stumble').forEach((e) => { cards.push(toks[e.index].norm); a.skip(t); });
+  for (const ph of phrases) {
+    const ws = ph.split(' ');
+    for (let k = 1; k <= ws.length; k++) { t += 300; take(a.interim(ws.slice(0, k), t).events); for (let z = 0; z < 3; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); } }
+    t += 400; take(a.final(ws, t));
+    for (let z = 0; z < 15; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); }
+  }
+  return { a, cards };
+}
+const heard2 = ['in a typical indian village', 'most families on the living room', 'my medicine', 'my medicines are over', 'the blue club', 'new school tents'];
+check('drift without steady mode: a card opens on an ordinary word', drift(false, heard2).cards.length > 0);
+const d = drift(true, heard2);
+check('drift with ?fast: no card', d.cards.length === 0, JSON.stringify(d.cards));
+const d2 = drift(true, [...heard2.slice(0, 3), 'to grow crops a farmer needs four things', 'the first is land']);
+check('drift with ?fast: pointer lines up again on a later phrase', d2.cards.length === 0 && d2.a.cursor === at('land') + 1, `${JSON.stringify(d2.cards)} ${toks[d2.a.cursor]?.norm}`);
+
 console.log(fails ? `\n${fails} FAILED (fast gap)` : '\nALL FAST GAP PASS');
 process.exitCode = fails ? 1 : 0;
