@@ -384,7 +384,12 @@ export default function App() {
     softBuzz(settings.sound);
     if (!lookup(tok.norm)?.m && isLatin(tok.norm) && !online[tok.norm]) {
       const w = clean(tok.display).toLowerCase();
-      Promise.all([lookupEnglish(w), translateWord(w, hintLang)]).then(([en, native]) => {
+      // ?fast: translate the English meaning, not the bare word, which the free
+      // translator can get badly wrong ("held" as "sub-branch manager")
+      const both = FAST
+        ? lookupEnglish(w).then(async (en) => [en, en?.meaning ? await translateWord(en.meaning, hintLang) : null])
+        : Promise.all([lookupEnglish(w), translateWord(w, hintLang)]);
+      both.then(([en, native]) => {
         if (en || native) setOnline((o) => ({ ...o, [tok.norm]: { meaning: en?.meaning, ipa: en?.ipa, native, auto: true } }));
       });
     }
@@ -450,9 +455,10 @@ export default function App() {
         // the reader carries on. While the mic hears a voice, never open a
         // "stalled" card, and let the pointer catch up over the unheard words
         // (read, not skipped) as soon as words come back.
-        stallMs = Math.max(stallMs, 9000);
+        // no "stalled" card at all: on a demo laptop a pause is a pause, and the
+        // online recogniser's silences looked like stalls on words read aloud
+        stallMs = 0;
         const talking = sinceVoice() < 2000;
-        if (talking) stallMs = 0;
         const lastWords = s.wordsAt || s.t0;
         if (talking && s.first && !s.al.gap && now - lastWords > 1500) s.al.noteGap(1, now, { max: 12, end: false, since: lastWords });
       }

@@ -156,5 +156,36 @@ const p3 = plant(['the only 11 things that can make their own food', 'this proce
 const red5 = [...new Set(p3.log.filter((e) => e.type === 'unclear').map((e) => ptoks[e.index].norm))];
 check('his session: "green" is the only word flagged as misread', p3.status[gi] === 'skipped' && red5.join() === 'green', JSON.stringify(red5));
 
+// Fifth session (Meena's kite): Google heard "breeze" as "beast", then
+// "freeze". ?fast lets a tricky word heard as a near-sounding word pass and
+// waits for the final before opening a card; a clearly different word ("tree"
+// for "terrace") still opens the correction.
+const kite = PASSAGES.find((x) => x.id === 'c2-kite');
+const ktoks = build(kite);
+function kiteRun(steps) {
+  const a = new Aligner(ktoks, { strictness: 'standard', quietMisreads: true, steady: true });
+  let t = 1000; const cards = [];
+  const take = (evs) => evs.filter((e) => e.type === 'stumble').forEach((e) => { cards.push(ktoks[e.index].norm); a.skip(t); });
+  for (const [interims, fin] of steps) {
+    for (const iw of interims) { t += 300; take(a.interim(iw.split(' '), t).events); for (let z = 0; z < 3; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); } }
+    t += 400; take(a.final(fin.split(' '), t));
+    for (let z = 0; z < 15; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); }
+  }
+  return { a, cards };
+}
+const kat = (w) => ktoks.findIndex((x) => x.norm === w);
+const k1 = kiteRun([
+  [[], 'meena had a small red kite'],
+  [[], 'every evening she ran up to the terrace with her brother arjun'],
+  [[], 'the wind was gentle so the kite flew slowly at first'],
+  [['then a strong beast'], 'then a strong freeze came and the kite climbed high above the coconut trees'],
+]);
+check('kite: "beast" then "freeze" for "breeze" opens no card', k1.cards.length === 0 && k1.a.status[kat('breeze')] === 'correct', JSON.stringify(k1.cards) + k1.a.status[kat('breeze')]);
+check('kite: "terrace" heard right stays green', k1.a.status[kat('terrace')] === 'correct');
+const k3 = kiteRun([[[], 'meena had a small red kite'], [[], 'every evening she ran up to the terrace with her brother arjun'], [[], 'the wind was gentle so the kite flows at first']]);
+check('kite: "flows at first" (Google dropped "slowly") turns nothing red', !k3.a.log.some((e) => e.type === 'unclear'), JSON.stringify(k3.a.log.filter((e) => e.type === 'unclear').map((e) => ktoks[e.index].norm)));
+const k2 = kiteRun([[[], 'meena had a small red kite'], [[], 'every evening she ran up to the tree with her brother arjun']]);
+check('kite: "tree" for "terrace" still opens the correction', k2.cards.includes('terrace'), JSON.stringify(k2.cards));
+
 console.log(fails ? `\n${fails} FAILED (fast gap)` : '\nALL FAST GAP PASS');
 process.exitCode = fails ? 1 : 0;

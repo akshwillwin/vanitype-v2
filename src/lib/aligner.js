@@ -299,9 +299,9 @@ export class Aligner {
       && this.heardLike({ norm: this.tokens.slice(this.cursor, this.cursor + step.tokens).map((t) => t.norm).join('') }, heard.join(''));
     for (let k = 0; k < step.tokens; k++) {
       const j = this.cursor;
-      if (this.tokens[j].isDict) return j;
       const h = heard[Math.min(k, step.words - 1)];
       const like = step.words === step.tokens ? this.heardLike(this.tokens[j], h) : heard.some((x) => this.heardLike(this.tokens[j], x));
+      if (this.tokens[j].isDict && !(this.steady && (joined || like) && h)) return j;
       if (joined || like) this.mark(j, 'correct', h);
       else this.misread(j, h, now);
       this.advance(now);
@@ -527,6 +527,9 @@ export class Aligner {
     const cursor0 = this.cursor;
     this.settlePending(words, now);
     // resolve a mismatch that was left open at the end of the previous batch
+    if (this.pending && this.pending.index === this.cursor && this.passDict(this.tokens[this.cursor], this.pending.heard)) {
+      this.mark(this.cursor, 'correct', this.pending.heard); this.pending = null; this.advance(now);
+    }
     if (this.pending && this.pending.index === this.cursor) {
       const c = this.cursor;
       const w0 = words[0];
@@ -627,6 +630,7 @@ export class Aligner {
         }
         if (words.length - i <= 2) {
           // a tricky word that does not match and is not carried past: correct it now
+          if (this.passDict(t, w)) { this.mark(c, 'correct', w); this.advance(now); continue; }
           if (t.isDict) { this.stumble(c, this.attempt(t, w) ? 'mispronounced' : 'struggling', w, now, events); return events; }
           // an ordinary word with too few words after it to tell: wait for the
           // next ones, or a pause (which takes it as said)
@@ -636,6 +640,7 @@ export class Aligner {
       }
 
       if (this.attempt(t, w)) {
+        if (this.passDict(t, w)) { this.mark(c, 'correct', w); this.advance(now); continue; }
         if (this.steady && !t.isDict && i + 1 < words.length) { this.misread(c, w, now); this.advance(now); continue; }
         if (i + 1 < words.length || t.isDict) { this.stumble(c, 'mispronounced', w, now, events); return events; }
         this.pending = { index: c, heard: w, t: now }; // last word heard: wait a moment for more
@@ -804,7 +809,7 @@ export class Aligner {
         const step = this.resync(ws, i);
         if (step) {
           const tricky = this.stepOver(ws, i, step, now);
-          if (tricky >= 0) { this.stumble(tricky, 'mispronounced', w, now, out.events); return out; }
+          if (tricky >= 0) { if (this.steady) return out; this.stumble(tricky, 'mispronounced', w, now, out.events); return out; } // ?fast: the final decides
           i += step.words; out.committed += step.tokens; continue;
         }
       }
@@ -829,7 +834,7 @@ export class Aligner {
         const step = this.resync(ws, i);
         if (step) {
           const tricky = this.stepOver(ws, i, step, now);
-          if (tricky >= 0) { this.stumble(tricky, 'mispronounced', w, now, out.events); return out; }
+          if (tricky >= 0) { if (this.steady) return out; this.stumble(tricky, 'mispronounced', w, now, out.events); return out; } // ?fast: the final decides
           i += step.words; out.committed += step.tokens; continue;
         }
       }
@@ -859,7 +864,7 @@ export class Aligner {
       const tok = this.tokens[err.index];
       // an ordinary word may well be misheard: no red, no timer; only words that
       // keep failing to line up (three more, none fitting) open a correction
-      const soft = (this.forgiving && !tok.isDict) || tok.isStop;
+      const soft = (this.forgiving && !tok.isDict) || tok.isStop || this.steady;
       this.liveErr = { ...err, soft, since: same ? this.liveErr.since : now };
       if (!(this.steady && soft) && (newer >= (soft ? 3 : 2) || (!soft && now - this.liveErr.since >= 450))) {
         this.stumble(err.index, this.attempt(tok, err.heard) ? 'mispronounced' : 'struggling', err.heard, now, out.events);
@@ -886,6 +891,11 @@ export class Aligner {
     return out;
   }
 
+  // ?fast: the online recogniser turns a tricky word said with an accent into a
+  // near-sounding word ("freeze" for "breeze", "pikmin" for "pigment"). Take it
+  // as said; only a clearly different word opens the correction.
+  passDict(t, w) { return this.steady && t.isDict && !!w && this.heardLike(t, w); }
+
   // ?fast: one word read as a clearly different word ("yellow" for "green"),
   // right after a word heard exactly: a real misread, even with quiet misreads.
   // A sound-alike ("teeth" for "streets") is most likely the recogniser guessing.
@@ -904,7 +914,8 @@ export class Aligner {
     if (confidence != null && confidence < MISREAD_CONFIDENCE) return;
     const loose = (j) => {
       const t = this.tokens[j], w = this.heard[j];
-      if (this.status[j] !== 'correct' || !w || /\d/.test(w) || t.isStop || t.isDict || t.isName) return false;
+      if (this.status[j] !== 'correct' || !w || /\d/.test(w) || STOPWORDS.has(w) || t.isStop || t.isDict || t.isName) return false;
+      if (this.tokens[j + 1]?.norm === w) return false; // a word dropped, the next one heard ("flows at first")
       if (this.exact(t, w) || this.strong(t, w)) return false;
       // a different ending of the same word ("farmer" for "farming") is the word
       const a = t.norm, b = w, k = Math.min(a.length, b.length);
@@ -916,7 +927,8 @@ export class Aligner {
       const prev = this.tokens[j - 1];
       if (!this.heard[j - 1] || !(this.exact(prev, this.heard[j - 1]) || this.strong(prev, this.heard[j - 1]))) continue;
       let k = j; while (k < to && loose(k)) k++;
-      if (k - j < 2) {
+      // one heard word spread over two passage words ("flows" for "flew slowly") counts once
+      if (new Set(this.heard.slice(j, k)).size < 2) {
         // one word on its own: red only when it sounds nothing like the word
         // ("yellow" for "green") and the next word lined up too; a sound-alike
         // ("teeth" for "streets") is most likely the recogniser guessing
@@ -1016,6 +1028,10 @@ export class Aligner {
         if (this.steady && this.lastFinal) this.confirmMisreads(Math.max(this.lastFinal.from, p.index - 4), p.index + 1, this.lastFinal.confidence, now);
         if (this.done) return { type: 'done' };
         return null;
+      }
+      if (this.passDict(tok, p.heard) && p.index === this.cursor) {
+        this.pending = null; this.mark(p.index, 'correct', p.heard); this.advance(now);
+        return this.done ? { type: 'done' } : null;
       }
       this.stumble(p.index, 'mispronounced', p.heard, now, events);
       return events[0];
