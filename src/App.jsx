@@ -111,7 +111,12 @@ function LiveStats({ sessionRef, phase, mode }) {
 
 export default function App() {
   const [data, setData] = useState(() => store.load());
-  const settings = { ...DEFAULTS, ...data.settings };
+  const stored = { ...DEFAULTS, ...data.settings };
+  // ?fast is tuned for a live demo on a laptop: Standard matching (a misheard
+  // ordinary word never opens a card), the Indian English coach voice, and the
+  // online recogniser, which hears Indian-accented English far better than the
+  // on-device one (on-device stays as the fallback when the network fails).
+  const settings = FAST ? { ...stored, strictness: stored.strictness === 'strict' ? 'standard' : stored.strictness, accent: 'indian', engine: 'cloud' } : stored;
   preferLocal(settings.engine !== 'cloud'); // the quiz's recogniser follows it too
   const setSettings = useCallback((patch) => setData((d) => { const n = { ...d, settings: { ...DEFAULTS, ...d.settings, ...patch } }; store.save(n); return n; }), []);
   const customs = data.customs || [];
@@ -199,9 +204,10 @@ export default function App() {
   // ?fast: one recogniser setup shared by the warm-up and Start. Its callbacks
   // look up the live session, so a recogniser started before Start serves it.
   const warmKey = (lang) => `${lang}|${passage.id}|${settings.strictness}|${settings.engine}`;
-  const makeRec = (lang, local) => new Recognizer({
+  const makeRec = (lang, local) => {
+    const rec = new Recognizer({
     lang,
-    local: local === 'available',
+    local: settings.engine !== 'cloud' && local === 'available',
     phrases: biasPhrases(tokens, settings.strictness === 'strict'),
     track: wantTrackInput() ? micTrack : null,
     onFinal: (w, _text, alts) => H.current.onFinal(w, alts),
@@ -209,7 +215,11 @@ export default function App() {
     onState: (st) => { const s = S.current; if (!s || s.demo || s.ended) return; setMicState(st === 'idle' ? 'idle' : 'listening'); if (st !== 'idle' && !s.micChecked) { s.micChecked = true; checkMic(); } },
     onError: (code) => { const s = S.current; if (s && !s.demo && !s.ended) setMicError(micErrorMessage(code)); },
     onRestart: (gapMs) => { const s = S.current; if (s && !s.demo && !s.ended && !s.hintMuted) s.al.noteGap(gapMs, Date.now()); },
-  });
+    });
+    // online first, but if the network fails, carry on with the on-device engine
+    if (!rec.local && local === 'available') rec.noiseCloud = true;
+    return rec;
+  };
 
   const reset = () => {
     stopAll();
@@ -266,7 +276,7 @@ export default function App() {
       const lang = SR_LANG[passage.lang] || 'en-IN';
       setMicState('starting');
       Promise.all([
-        settings.engine !== 'cloud' ? localStatus(lang) : 'off',
+        settings.engine !== 'cloud' || FAST ? localStatus(lang) : 'off',
         // a mic prompt left unanswered must not hold up listening forever
         wantMic() ? Promise.race([openMic(), new Promise((res) => setTimeout(() => res(null), 10000))]) : null,
       ]).then(([local]) => {
@@ -612,7 +622,7 @@ export default function App() {
       try { granted = (await navigator.permissions.query({ name: 'microphone' })).state === 'granted'; } catch { /* unknown: wait for Start */ }
       if (!granted || off) return;
       const [local] = await Promise.all([
-        settings.engine !== 'cloud' ? localStatus(lang) : 'off',
+        settings.engine !== 'cloud' || FAST ? localStatus(lang) : 'off',
         wantMic() ? Promise.race([openMic(), new Promise((res) => setTimeout(() => res(null), 5000))]) : null,
       ]);
       if (off || warmRef.current || recRef.current || S.current) return;
