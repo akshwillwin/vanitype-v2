@@ -177,8 +177,9 @@ export class Recognizer {
     this.cut = null;  // { index, words }: leading words of a result to drop (said before the mic came back)
     this.live = null;
 
-    const emitFinal = (texts) => {
+    const emitFinal = (texts, confidence = null) => {
       const alts = asAlternatives(texts).filter((a) => a.words.length);
+      if (confidence != null) alts.confidence = confidence; // how sure the recogniser was of the top text (0-1)
       if (alts.length) this.onFinal?.(alts[0].words, alts[0].text, alts);
     };
 
@@ -210,8 +211,10 @@ export class Recognizer {
       // Read from the first result not yet handed over, NOT from e.resultIndex:
       // an earlier result that is still live but unchanged must stay in the text.
       const parts = []; // alternatives of each piece, best first
-      let prev = lastFinal, live = false;
+      let prev = lastFinal, live = false, conf = null;
       for (let i = this.from; i < res.length; i++) {
+        const c = res[i]?.[0]?.confidence;
+        if (typeof c === 'number' && c > 0) conf = conf == null ? c : Math.min(conf, c);
         let alts = altsOf(res[i]);
         // the result that was live when the mic came back: only what was said after
         if (this.cut?.index === i) alts = alts.map((t) => dropWords(t, this.cut.words));
@@ -232,7 +235,7 @@ export class Recognizer {
       this.cut = null;
       this.live = null;
       if (parts.length) lastFinal = prev;
-      emitFinal(texts);
+      emitFinal(texts, conf);
     };
     rec.onerror = (e) => {
       const code = e.error || 'unknown';
