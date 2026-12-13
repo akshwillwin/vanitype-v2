@@ -48,7 +48,7 @@ const REPEAT_WORDS = new Set(['repeat', 'again', 'replay', 'phirse', 'dobara', '
 const len = (s) => Array.from(s).length;
 
 export class Aligner {
-  constructor(tokens, { strictness = 'standard', now = Date.now(), quietMisreads = false, steady = false } = {}) {
+  constructor(tokens, { strictness = 'standard', now = Date.now(), quietMisreads = false, steady = false, hearEnd = false } = {}) {
     this.tokens = tokens;
     this.n = tokens.length;
     this.status = new Array(this.n).fill('pending');
@@ -76,6 +76,10 @@ export class Aligner {
     // ordinary word that never lines up waits for the reading to line up again
     // further on instead of opening a card. Tricky words still get their card.
     this.steady = !!steady && this.forgiving;
+    // The reading ends only once the last sentence was really heard: never
+    // because an unheard gap or misheard words carried the pointer to the end
+    // (?fast on a demo laptop, where the quiz opening early is the worst case).
+    this.hearEnd = !!hearEnd;
     this.log = [];
     this.utt = null; // token range committed from the current live utterance
     this.liveErr = null; // a wrong word seen in the live transcript, not yet confirmed
@@ -133,6 +137,39 @@ export class Aligner {
   get ahead() { return this.gap ? Math.max(LOOKAHEAD, this.gap.words + 1) : LOOKAHEAD; }
 
   get done() { return this.cursor >= this.n; }
+
+  // first token of the passage's last sentence
+  lastSentenceStart() {
+    for (let j = this.n - 1; j > 0; j--) if (/[.!?।"”]$/.test(this.tokens[j - 1].display)) return j;
+    return 0;
+  }
+
+  // was any word of the last sentence really heard (not stepped over in a gap,
+  // not a misheard guess)?
+  endHeard() {
+    for (let j = this.lastSentenceStart(); j < this.n; j++) {
+      const t = this.tokens[j], w = this.heard[j];
+      if (!w || this.inGap[j] || this.status[j] !== 'correct' || t.isStop) continue;
+      if (this.exact(t, w) || this.heardLike(t, w)) return true;
+    }
+    return false;
+  }
+
+  // hearEnd: the pointer reached the end but the last sentence was never heard.
+  // Put the pointer back at the start of that sentence and keep listening.
+  // Returns true when it did.
+  reopenEnd(now = Date.now()) {
+    if (!this.hearEnd || !this.done || this.endHeard()) return false;
+    const k = this.lastSentenceStart();
+    for (let j = k; j < this.n; j++) { this.status[j] = 'pending'; this.heard[j] = null; this.inGap[j] = false; }
+    this.cursor = k;
+    this.mode = 'read';
+    this.hint = null; this.pending = null; this.liveErr = null; this.gap = null; this.utt = null; this.carry = null;
+    if (this.swap && this.swap.index >= k) this.swap = null;
+    this.lastProgress = now;
+    this.log.push({ t: now, type: 'reopened', index: k });
+    return true;
+  }
 
   // ── matching primitives ────────────────────────────────────────────────
   // Exact (or listed spelling / homophone) match on a word of 3+ letters.
@@ -1004,7 +1041,7 @@ export class Aligner {
     // the deaf gap swallowed the passage's last words and then the reader
     // stopped: they were read, so the reading is done
     // (only as many words as truly fit in the measured gap, no extra slack)
-    if (this.gap?.end && !interimActive && !this.liveErr && now - this.gap.at >= GAP_END_MS && this.n - this.cursor <= Math.max(1, Math.floor(this.gap.ms / GAP_MS_PER_WORD))) {
+    if (this.gap?.end && !this.hearEnd && !interimActive && !this.liveErr && now - this.gap.at >= GAP_END_MS && this.n - this.cursor <= Math.max(1, Math.floor(this.gap.ms / GAP_MS_PER_WORD))) {
       this.stepGap(this.n, now);
       return { type: 'done' };
     }
@@ -1046,7 +1083,7 @@ export class Aligner {
     // in the time the card was open (plus the phrase Chrome dropped when the mic
     // came back): it was read while unheard. Do not march stall cards over it.
     const g = this.gap;
-    if (g?.since && this.n - c <= Math.min(g.max, Math.ceil((g.at - g.since) / GAP_MS_PER_WORD) + 1 + 4)) {
+    if (g?.since && !this.hearEnd && this.n - c <= Math.min(g.max, Math.ceil((g.at - g.since) / GAP_MS_PER_WORD) + 1 + 4)) {
       this.stepGap(this.n, now);
       return { type: 'done' };
     }

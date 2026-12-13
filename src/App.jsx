@@ -247,7 +247,7 @@ export default function App() {
     if (FAST && !demo && warmRef.current?.key === warmKey(liveLang) && warmRef.current.rec.want) { warm = warmRef.current; warmRef.current = null; }
     stopAll(FAST && !demo);
     const now = Date.now();
-    const s = { al: new Aligner(tokens, { strictness: settings.strictness, now, quietMisreads: (IOS || FAST) && !demo, steady: FAST && !demo }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false, voiceAt: voiceMs(), unheardStalls: 0, cloudTried: false };
+    const s = { al: new Aligner(tokens, { strictness: settings.strictness, now, quietMisreads: (IOS || FAST) && !demo, steady: FAST && !demo, hearEnd: FAST && !demo }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false, voiceAt: voiceMs(), unheardStalls: 0, cloudTried: false };
     setCantHear(false);
     S.current = s;
     setHint(null); setPreview(0); setHeard({ final: '', interim: '' }); setResult(null);
@@ -493,6 +493,10 @@ export default function App() {
     const s = S.current;
     if (!s || s.ended) return;
     const now = Date.now();
+    // ?fast: the pointer reached the end without the last sentence being heard
+    // (missed or misheard words carried it there): keep reading, no quiz yet.
+    // The finish button still ends the reading on purpose.
+    if (reason === 'done' && s.al.reopenEnd(now)) { H.current.closeHint(); force(); return; }
     if (s.hintAt) { s.hintMs += now - s.hintAt; s.hintAt = null; }
     s.ended = true;
     stopAll();

@@ -187,5 +187,43 @@ check('kite: "flows at first" (Google dropped "slowly") turns nothing red', !k3.
 const k2 = kiteRun([[[], 'meena had a small red kite'], [[], 'every evening she ran up to the tree with her brother arjun']]);
 check('kite: "tree" for "terrace" still opens the correction', k2.cards.includes('terrace'), JSON.stringify(k2.cards));
 
+// Water session (13 Dec): Google heard much of the passage wrong, then
+// "just didnt guess" for "waste water" and "okay". While the mic still heard a
+// voice a catch-up allowance opened, and once it went quiet the allowance
+// carried the pointer over the unread last sentence and opened the quiz.
+// With hearEnd the quiz waits until the last sentence is really heard.
+const water = PASSAGES.find((x) => x.id === 'c3-water');
+const wtoks = build(water);
+function waterRun(hearEnd, extra = []) {
+  const a = new Aligner(wtoks, { strictness: 'standard', quietMisreads: true, steady: true, hearEnd });
+  let t = 1000, wordsAt = t, done = false, reopened = 0;
+  const end = () => { if (!a.done) return; if (a.reopenEnd(t)) reopened++; else done = true; };
+  const take = (evs) => { evs.filter((e) => e.type === 'stumble').forEach(() => a.skip(t)); end(); };
+  const tick = (talking, stallMs) => {
+    if (talking && !a.gap && t - wordsAt > 1500) a.noteGap(1, t, { max: 12, end: false, since: wordsAt });
+    const ev = a.tick(t, { stallMs }); if (ev) take([ev]); end();
+  };
+  const phrases = ['water reaches our homes from many places in', 'villages families often collect water', 'from wells ponds and hand pumps', 'in cities water travels through long pipes from rivers and', 'reservoirs before we drink it water must be clean', 'dirty water can carry germs that make us sick', 'so many homes boil water or use a filter to make it safe', 'rainwater is precious too', 'some schools collect rainwater from their roofs and store it in tanks', 'we should never just didnt guess', 'okay', ...extra];
+  for (const ph of phrases) {
+    if (done) break;
+    const ws = ph.split(' ');
+    for (let k = 1; k <= ws.length; k++) { t += 300; wordsAt = t; take(a.interim(ws.slice(0, k), t).events); tick(true, 0); }
+    t += 400; wordsAt = t; take(a.final(ws, t));
+    for (let z = 0; z < 25; z++) { t += 100; tick(true, 0); }   // still talking, nothing recognised
+    for (let z = 0; z < 120; z++) { t += 100; tick(false, 9000); } // then quiet
+  }
+  return { a, done, reopened };
+}
+const w0 = waterRun(false);
+check('water replay without hearEnd: quiz opens before the last sentence (the bug)', w0.done, `cursor ${w0.a.cursor}/${w0.a.n}`);
+const w1 = waterRun(true);
+check('water replay with hearEnd: no quiz before the last sentence is read', !w1.done && w1.a.cursor < w1.a.n, `done ${w1.done} cursor ${w1.a.cursor} ${wtoks[w1.a.cursor]?.norm}`);
+const w4 = waterRun(true, ['okay so what is this thing now i think we are done here right']);
+check('water replay: chatter after the passage never opens the quiz', !w4.done, `cursor ${w4.a.cursor}/${w4.a.n} reopened ${w4.reopened}`);
+const w2 = waterRun(true, ['we should never waste water because every drop we save today helps someone tomorrow']);
+check('water replay: reading the last sentence then opens the quiz', w2.done, `cursor ${w2.a.cursor}/${w2.a.n}`);
+const w3 = waterRun(true, ['because every drop we save', 'today helps someone tomorrow']);
+check('water replay: last sentence heard in two parts still opens the quiz', w3.done, `cursor ${w3.a.cursor}/${w3.a.n}`);
+
 console.log(fails ? `\n${fails} FAILED (fast gap)` : '\nALL FAST GAP PASS');
 process.exitCode = fails ? 1 : 0;
