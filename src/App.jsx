@@ -28,6 +28,13 @@ const DEFAULTS = { hintLang: 'hi', mode: 'full', accent: 'indian', strictness: '
 const EMBEDDED = (() => { try { return window.self !== window.top; } catch { return true; } })();
 // Opened straight from a file (or plain http): Chrome cannot remember mic permission.
 const NO_PERSIST_MIC = (() => { try { return location.protocol === 'file:' || (!window.isSecureContext && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)); } catch { return false; } })();
+// ?fast: the low-latency reading mode. With the mic already allowed, the Read
+// screen opens the microphone and starts the recogniser (muted) before Start
+// is pressed, so the first word is heard at once; words light up with no
+// colour fade; listening picks up again when the tab comes back into view or
+// the network returns. Without ?fast everything works exactly as before.
+const FAST = (() => { try { return /[?&#]fast\b/.test(location.search + location.hash); } catch { return false; } })();
+if (FAST) { try { document.documentElement.classList.add('fast'); } catch { /* ignore */ } }
 const clean = (s) => s.replace(/[^\p{L}\p{M}\p{N}'’]/gu, '');
 const activeSec = (s, now) => (s?.first ? Math.max(0, (now - s.first - s.hintMs - (s.hintAt ? now - s.hintAt : 0)) / 1000) : 0);
 const fmt = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
@@ -104,7 +111,12 @@ function LiveStats({ sessionRef, phase, mode }) {
 
 export default function App() {
   const [data, setData] = useState(() => store.load());
-  const settings = { ...DEFAULTS, ...data.settings };
+  const stored = { ...DEFAULTS, ...data.settings };
+  // ?fast is tuned for a live demo on a laptop: Standard matching (a misheard
+  // ordinary word never opens a card), the Indian English coach voice, and the
+  // online recogniser, which hears Indian-accented English far better than the
+  // on-device one (on-device stays as the fallback when the network fails).
+  const settings = FAST ? { ...stored, strictness: stored.strictness === 'strict' ? 'standard' : stored.strictness, accent: 'indian', engine: 'cloud' } : stored;
   preferLocal(settings.engine !== 'cloud'); // the quiz's recogniser follows it too
   const setSettings = useCallback((patch) => setData((d) => { const n = { ...d, settings: { ...DEFAULTS, ...d.settings, ...patch } }; store.save(n); return n; }), []);
   const customs = data.customs || [];
@@ -154,6 +166,7 @@ export default function App() {
   const textRef = useRef(null);
   const tabAt = useRef(0);
   const H = useRef({}); // latest handlers, so long-lived callbacks never go stale
+  const warmRef = useRef(null); // ?fast: { rec, key, local } a recogniser already listening (muted) before Start
 
   useMicLevel(levelRef, phase === 'reading' && !S.current?.demo && micState !== 'idle');
   // ?debug: the live reading session, for bug reports and browser tests
@@ -177,13 +190,35 @@ export default function App() {
   }, [passage.lang, tokens, online]);
 
   // ── session control ────────────────────────────────────────────────────
-  const stopAll = () => {
+  const stopWarm = () => { const w = warmRef.current; warmRef.current = null; w?.rec.stop(); };
+  const stopAll = (keepMic = false) => {
     recRef.current?.stop(); recRef.current = null;
+    stopWarm();
     demoRef.current?.abort(); demoRef.current = null;
     clearInterval(timerRef.current);
     stopSpeaking();
-    closeMic();
+    if (!keepMic) closeMic();
     setMicState('idle');
+  };
+
+  // ?fast: one recogniser setup shared by the warm-up and Start. Its callbacks
+  // look up the live session, so a recogniser started before Start serves it.
+  const warmKey = (lang) => `${lang}|${passage.id}|${settings.strictness}|${settings.engine}`;
+  const makeRec = (lang, local) => {
+    const rec = new Recognizer({
+    lang,
+    local: settings.engine !== 'cloud' && local === 'available',
+    phrases: biasPhrases(tokens, settings.strictness === 'strict'),
+    track: wantTrackInput() ? micTrack : null,
+    onFinal: (w, _text, alts) => H.current.onFinal(w, alts),
+    onInterim: (w, _text, alts) => H.current.onInterim(w, alts),
+    onState: (st) => { const s = S.current; if (!s || s.demo || s.ended) return; setMicState(st === 'idle' ? 'idle' : 'listening'); if (st !== 'idle' && !s.micChecked) { s.micChecked = true; checkMic(); } },
+    onError: (code) => { const s = S.current; if (s && !s.demo && !s.ended) setMicError(micErrorMessage(code)); },
+    onRestart: (gapMs) => { const s = S.current; if (s && !s.demo && !s.ended && !s.hintMuted) s.al.noteGap(gapMs, Date.now()); },
+    });
+    // online first, but if the network fails, carry on with the on-device engine
+    if (!rec.local && local === 'available') rec.noiseCloud = true;
+    return rec;
   };
 
   const reset = () => {
@@ -198,7 +233,11 @@ export default function App() {
     primeCloud(passage.lang); // the same for the online voice (no voice in this browser for the language)
     setMicError('');
     if (!demo && !speechSupported) { setMicError(micErrorMessage('unsupported')); return; }
-    stopAll();
+    // ?fast: take over the recogniser that is already listening for this passage
+    const liveLang = SR_LANG[passage.lang] || 'en-IN';
+    let warm = null;
+    if (FAST && !demo && warmRef.current?.key === warmKey(liveLang) && warmRef.current.rec.want) { warm = warmRef.current; warmRef.current = null; }
+    stopAll(FAST && !demo);
     const now = Date.now();
     const s = { al: new Aligner(tokens, { strictness: settings.strictness, now, quietMisreads: IOS && !demo }), demo, t0: now, first: null, hintMs: 0, hintAt: null, samples: [], marks: [], lastSample: 0, ended: false, voiceAt: voiceMs(), unheardStalls: 0, cloudTried: false };
     setCantHear(false);
@@ -222,6 +261,13 @@ export default function App() {
         getMode: () => (S.current !== s || s.ended ? 'done' : s.al.mode), getCursor: () => s.al.cursor,
         isHintReady: () => !!hintRef.current?.ready, onLevel: (v) => { levelRef.current = v; },
       });
+    } else if (warm) {
+      // ?fast: already listening (muted): just start hearing, no set-up wait
+      recRef.current = warm.rec;
+      s.micChecked = true; checkMic();
+      setMicState('listening');
+      warm.rec.unmute();
+      if (warm.local === 'downloadable' && !ANDROID && !navigator.connection?.saveData) installLocal(liveLang);
     } else {
       // Before listening: is the on-device engine ready for this language (no
       // network round trip), and open the cleaned mic stream the recogniser
@@ -230,7 +276,7 @@ export default function App() {
       const lang = SR_LANG[passage.lang] || 'en-IN';
       setMicState('starting');
       Promise.all([
-        settings.engine !== 'cloud' ? localStatus(lang) : 'off',
+        settings.engine !== 'cloud' || FAST ? localStatus(lang) : 'off',
         // a mic prompt left unanswered must not hold up listening forever
         wantMic() ? Promise.race([openMic(), new Promise((res) => setTimeout(() => res(null), 10000))]) : null,
       ]).then(([local]) => {
@@ -241,7 +287,7 @@ export default function App() {
         }
         // one-time language-pack download in the background: on-device from the next reading
         if (local === 'downloadable' && !ANDROID && !navigator.connection?.saveData) installLocal(lang);
-        const rec = new Recognizer({
+        const rec = FAST ? makeRec(lang, local) : new Recognizer({
           lang,
           local: local === 'available',
           phrases: biasPhrases(tokens, settings.strictness === 'strict'),
@@ -380,6 +426,13 @@ export default function App() {
     const s = S.current;
     if (!s || s.ended) return;
     const now = Date.now();
+    // ?fast: the on-device engine keeps hearing words that are clearly not
+    // what was read ("religious" for "villages"): switch to the cloud engine,
+    // which hears Indian-accented English better, for the rest of the reading.
+    if (FAST && !s.demo && !s.cloudTried && recRef.current?.local) {
+      const misheard = s.al.log.filter((e) => e.type === 'unclear' || (e.type === 'stumble' && e.heard)).length;
+      if (misheard >= 2 && recRef.current.useCloud('cloud-accuracy')) { s.cloudTried = true; s.cloudFrom = voiceMs(); }
+    }
     if (s.al.mode === 'read') {
       const interimActive = s.interimActive && now - (s.interimAt || 0) < 1500;
       let stallMs = settings.stallSec * 1000;
@@ -556,6 +609,43 @@ export default function App() {
     setAutoStart(null);
     H.current.start(demo);
   }, [autoStart, view, phase]);
+  // ?fast: warm up while the reader looks at the passage. Only once the mic is
+  // already allowed (no prompt appears before Start). Start takes this
+  // recogniser over; anything else (another passage, leaving, demo) stops it.
+  useEffect(() => {
+    if (!FAST || view !== 'read' || phase !== 'ready' || demoOn || !speechSupported || EMBEDDED || autoStart) return undefined;
+    let off = false;
+    const lang = SR_LANG[passage.lang] || 'en-IN';
+    const key = warmKey(lang);
+    (async () => {
+      let granted = false;
+      try { granted = (await navigator.permissions.query({ name: 'microphone' })).state === 'granted'; } catch { /* unknown: wait for Start */ }
+      if (!granted || off) return;
+      const [local] = await Promise.all([
+        settings.engine !== 'cloud' || FAST ? localStatus(lang) : 'off',
+        wantMic() ? Promise.race([openMic(), new Promise((res) => setTimeout(() => res(null), 5000))]) : null,
+      ]);
+      if (off || warmRef.current || recRef.current || S.current) return;
+      const rec = makeRec(lang, local);
+      rec.mute(); // hears nothing until Start
+      rec.start();
+      warmRef.current = { rec, key, local };
+    })();
+    return () => { off = true; if (warmRef.current) { stopWarm(); if (!recRef.current && !S.current) closeMic(); } };
+  }, [view, phase, demoOn, autoStart, passage.id, settings.engine, settings.strictness]); // eslint-disable-line react-hooks/exhaustive-deps
+  // ?fast: listen again when the tab is back in view or the network returns
+  useEffect(() => {
+    if (!FAST) return undefined;
+    const back = () => {
+      const s = S.current;
+      if (document.visibilityState !== 'visible' || !s || s.ended || s.demo) return;
+      if (recRef.current?.revive()) setMicError('');
+    };
+    document.addEventListener('visibilitychange', back);
+    window.addEventListener('online', back);
+    return () => { document.removeEventListener('visibilitychange', back); window.removeEventListener('online', back); };
+  }, []);
+  useEffect(() => () => stopWarm(), []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const el = document.querySelector('[data-active-chip]');
     const row = el?.parentElement;

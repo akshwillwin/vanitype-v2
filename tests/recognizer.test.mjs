@@ -143,5 +143,41 @@ r3.stop();
   if (nav) Object.defineProperty(globalThis, 'navigator', nav);
 }
 
+// ?fast warm-up: started muted before the reader presses Start. What it hears
+// before Start (room talk, the teacher) never reaches the reading; what the
+// reader says after Start does, with no new session to wait for.
+{
+  const fin = [], live = [];
+  const w = new Recognizer({ lang: 'en-IN', onFinal: (x) => fin.push(x.join(' ')), onInterim: (x) => { if (x.length) live.push(x.join(' ')); } });
+  w.mute();
+  w.start();
+  const warm = recs.at(-1);
+  check('warm-up: listening before Start', warm.alive === true && w.active === true);
+  warm.emit(['ok children'], false);
+  warm.emit(['ok children open the book'], true);
+  check('warm-up: nothing heard before Start is passed on', fin.length === 0 && live.length === 0, JSON.stringify({ fin, live }));
+  const sessions = recs.length;
+  w.unmute();
+  check('warm-up: Start reuses the running session', recs.length === sessions && recs.at(-1) === warm);
+  warm.emit(['the farmer'], false);
+  check('warm-up: first word after Start arrives at once', live.at(-1) === 'the farmer', JSON.stringify(live));
+  warm.emit(['the farmer carried'], true);
+  check('warm-up: final after Start', fin.join('|') === 'the farmer carried', JSON.stringify(fin));
+  w.stop();
+}
+
+// revive(): listening again after the tab comes back or the network returns
+{
+  const v = new Recognizer({ lang: 'en-IN', onFinal: () => {}, onInterim: () => {} });
+  v.start();
+  // gave up after repeated network failures (as onend does)
+  v.want = false; v.netDown = true; const dead = recs.at(-1); v.rec = null; v.active = false; dead.alive = false;
+  const n0 = recs.length;
+  check('revive: after a network give-up it listens again', v.revive() === true && recs.length === n0 + 1 && recs.at(-1).alive && v.want === true);
+  check('revive: a running session is left alone', v.revive() === false && recs.length === n0 + 1);
+  v.stop();
+  check('revive: not after the reader stopped', v.revive() === false && recs.length === n0 + 1);
+}
+
 console.log(fails ? `\n${fails} FAILED (recognizer)` : '\nALL RECOGNIZER PASS');
 process.exitCode = fails ? 1 : 0;
