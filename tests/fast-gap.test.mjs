@@ -225,5 +225,26 @@ check('water replay: reading the last sentence then opens the quiz', w2.done, `c
 const w3 = waterRun(true, ['because every drop we save', 'today helps someone tomorrow']);
 check('water replay: last sentence heard in two parts still opens the quiz', w3.done, `cursor ${w3.a.cursor}/${w3.a.n}`);
 
+// Water test (13 Dec): "chocolates" said on purpose for "hand", "pumps" and
+// "cities". The same clearly different word again and again is a misread:
+// red, and a correction card.
+function chocRun(phrases) {
+  const a = new Aligner(wtoks, { strictness: 'standard', quietMisreads: true, steady: true, hearEnd: true });
+  let t = 1000; const cards = [];
+  const take = (evs) => (evs || []).filter((e) => e.type === 'stumble').forEach((e) => { cards.push(wtoks[e.index].norm); a.skip(t); });
+  for (const ph of phrases) {
+    const ws = ph.split(' ');
+    for (let k = 1; k <= ws.length; k++) { t += 300; take(a.interim(ws.slice(0, k), t).events); for (let z = 0; z < 3; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); } }
+    t += 400; take(a.final(ws, t));
+    for (let z = 0; z < 20; z++) { t += 100; const ev = a.tick(t, { stallMs: 0 }); if (ev) take([ev]); }
+  }
+  return { a, cards };
+}
+const ch = chocRun(['water reaches our home for many places in villages', 'and chocolates', 'families often collect water from wells prawns and chocolates', 'and chocolate', 'and chocolates']);
+check('water: "chocolates" said again and again opens a correction card', ch.cards.length >= 1, JSON.stringify(ch.cards));
+check('water: "hand" read as "chocolates" turns red', ch.a.status[wtoks.findIndex((x) => x.norm === 'hand')] !== 'correct');
+const clean = chocRun(['water reaches our homes from many places', 'in villages families often collect water from wells ponds and hand pumps', 'in cities water travels through long pipes from rivers and reservoirs']);
+check('water: read right, no card and nothing red', clean.cards.length === 0 && !clean.a.log.some((e) => e.type === 'unclear'), JSON.stringify(clean.cards));
+
 console.log(fails ? `\n${fails} FAILED (fast gap)` : '\nALL FAST GAP PASS');
 process.exitCode = fails ? 1 : 0;

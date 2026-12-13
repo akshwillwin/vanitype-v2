@@ -363,6 +363,18 @@ export class Aligner {
 
   // an ordinary word read as a different word: red, in the report, no card
   misread(j, heard, now) {
+    // ?fast: the same clearly different word heard again for the next words
+    // ("chocolates" for "hand", then for "pumps"): a reader testing the app or
+    // really misreading, never the recogniser guessing. Flag it (see final).
+    if (this.quietMisreads && this.steady) {
+      const stem = String(heard || '').replace(/s$/, '').replace(/e$/, '');
+      const t = this.tokens[j];
+      const clear = stem.length >= 3 && !/\d/.test(heard) && !STOPWORDS.has(heard) && !t.isStop && !t.isDict && !t.isName && !this.heardLike(t, heard)
+        && !(this.lastConfidence != null && this.lastConfidence < MISREAD_CONFIDENCE);
+      this.missHist = (this.missHist || []).filter((m) => j - m.index <= 6);
+      if (clear && this.missHist.some((m) => m.stem === stem && m.index < j)) this.repeatMiss = { index: j, heard };
+      if (clear) this.missHist.push({ index: j, stem });
+    }
     // wait for the next word to line up before calling it ("on the living room",
     // with nothing after it that fits, is the recogniser drifting)
     if (this.quietMisreads && this.steady && this.clearSwap(j, heard)) this.swap = { index: j, heard };
@@ -920,12 +932,29 @@ export class Aligner {
     const ws = rawWords.filter((w) => w && !FILLERS.has(w));
     const from = this.mode === 'read' ? Math.min(this.cursor, this.utt ? this.utt.start : this.cursor) : -1;
     this.lastConfidence = alternatives?.confidence ?? null;
+    this.repeatMiss = null;
     const out = this.finalWords(ws, now);
+    if (this.flagRepeat(now, out)) return out;
     if (from >= 0 && this.steady) {
       this.lastFinal = { from, confidence: alternatives?.confidence ?? null };
       this.confirmMisreads(from, this.cursor, this.lastFinal.confidence, now);
     }
     return out;
+  }
+
+  // a repeated clearly different word (see misread): red, and when it is the
+  // last word placed, go back to it and open the correction card. True if a
+  // card opened.
+  flagRepeat(now, out) {
+    const rm = this.repeatMiss;
+    this.repeatMiss = null;
+    if (!rm || this.mode !== 'read' || this.heard[rm.index] !== rm.heard) return false;
+    this.status[rm.index] = 'skipped';
+    this.log.push({ t: now, type: 'unclear', index: rm.index, heard: rm.heard });
+    if (rm.index !== this.cursor - 1 || out.some((e) => e.type === 'stumble' || e.type === 'done')) return false;
+    this.cursor = rm.index; this.status[rm.index] = 'pending'; this.pending = null; this.utt = null;
+    this.stumble(rm.index, 'mispronounced', rm.heard, now, out);
+    return true;
   }
 
   // ?fast: the online recogniser turns a tricky word said with an accent into a
@@ -1059,8 +1088,10 @@ export class Aligner {
       const cutOff = p.heard && len(p.heard) >= 2 && len(p.heard) < len(tok.norm) * 0.75 && tok.norm.startsWith(p.heard);
       if (this.forgiving && !tok.isDict && (!cutOff || this.steady) && p.index === this.cursor) {
         this.pending = null;
+        this.repeatMiss = null;
         if (this.heardLike(tok, p.heard)) this.mark(p.index, 'correct', p.heard); else this.misread(p.index, p.heard, now);
         this.advance(now);
+        if (this.flagRepeat(now, events)) return events[0];
         // the last word of a final, taken as said after the pause: it may end a misread run
         if (this.steady && this.lastFinal) this.confirmMisreads(Math.max(this.lastFinal.from, p.index - 4), p.index + 1, this.lastFinal.confidence, now);
         if (this.done) return { type: 'done' };
